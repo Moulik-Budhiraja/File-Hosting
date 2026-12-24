@@ -26,6 +26,7 @@ import {
 } from "../src/server/files/unfurl-artifact-worker";
 
 const IDLE_DELAY_MS = 1_000;
+const IDLE_HEARTBEAT_MS = 15_000;
 const BACKFILL_INTERVAL_MS = 60_000;
 const BACKFILL_BATCH = 4;
 const workerId = `${os.hostname()}:${process.pid}:${randomUUID()}`;
@@ -138,6 +139,9 @@ async function main(): Promise<void> {
 
     const service = await FileService.create(loadConfig());
     let nextBackfillAt = 0;
+    // Startup and recovery require a successful child loop before reporting healthy.
+    let needsProbe = true;
+    let nextHeartbeatAt = 0;
     try {
       await warmPreviewMediaTools();
       await service.repository.recordWorkerHealth(workerId, { ready: true });
@@ -149,8 +153,23 @@ async function main(): Promise<void> {
           await service.repository.enqueueDerivativeBackfill(BACKFILL_BATCH);
           nextBackfillAt = now + BACKFILL_INTERVAL_MS;
         }
-        const attemptId = randomUUID();
+        let attemptId: string | undefined;
         try {
+          if (
+            !needsProbe &&
+            !(await service.repository.hasClaimablePreviewJob())
+          ) {
+            if (now >= nextHeartbeatAt) {
+              await service.repository.recordWorkerHealth(workerId, {
+                ready: true,
+              });
+              nextHeartbeatAt = now + IDLE_HEARTBEAT_MS;
+            }
+            await delay(IDLE_DELAY_MS);
+            continue;
+          }
+          if (stopping) break;
+          attemptId = randomUUID();
           const deadlineAt = Date.now() + DERIVATIVE_JOB_DEADLINE_MS;
           const result = await runAdmittedJobProcess(
             process.argv[1]!,
@@ -176,18 +195,24 @@ async function main(): Promise<void> {
             ready: true,
             success: true,
           });
+          needsProbe = false;
+          nextHeartbeatAt = Date.now() + IDLE_HEARTBEAT_MS;
           if (!outcome.processed) await delay(IDLE_DELAY_MS);
         } catch (error) {
-          await service.repository
-            .listDerivativeStorageKeys()
-            .then((keys) =>
-              cleanupAdmittedAttempt(
-                service.config.storageDir,
-                attemptId,
-                keys,
-              ),
-            )
-            .catch(() => undefined);
+          needsProbe = true;
+          const failedAttempt = attemptId;
+          if (failedAttempt) {
+            await service.repository
+              .listDerivativeStorageKeys()
+              .then((keys) =>
+                cleanupAdmittedAttempt(
+                  service.config.storageDir,
+                  failedAttempt,
+                  keys,
+                ),
+              )
+              .catch(() => undefined);
+          }
           if (stopping) break;
           const message =
             error instanceof Error ? error.message : "worker loop failed";

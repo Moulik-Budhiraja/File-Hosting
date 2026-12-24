@@ -6,6 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { createClient } from "@libsql/client";
 import ffmpegPath from "ffmpeg-static";
 import { PDFDocument, rgb } from "pdf-lib";
 import sharp from "sharp";
@@ -285,6 +286,35 @@ async function waitUntilReady() {
   throw new Error(`standalone did not become ready\n${logs}`);
 }
 
+async function verifyIdleWorker() {
+  const client = createClient({ url: runtimeEnv.DATABASE_URL });
+  try {
+    const deadline = Date.now() + 45_000;
+    let firstSuccess;
+    while (Date.now() < deadline) {
+      if (worker.exitCode !== null) throw new Error(`worker exited\n${logs}`);
+      const { rows } = await client.execute(
+        "SELECT last_success_at, heartbeat_at, last_error FROM image_worker_health WHERE ready = 1",
+      );
+      const health = rows[0];
+      if (health?.last_success_at) {
+        firstSuccess ??= health.last_success_at;
+        assert.equal(health.last_error, null, logs);
+        assert.equal(
+          health.last_success_at,
+          firstSuccess,
+          "idle worker ran another job child with both queues empty",
+        );
+        if (health.heartbeat_at > firstSuccess) return;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 250));
+    }
+    throw new Error(`missing idle worker heartbeat\n${logs}`);
+  } finally {
+    client.close();
+  }
+}
+
 async function upload(name, mime, bytes) {
   const response = await fetch(
     `${origin}/api/files?name=${encodeURIComponent(name)}`,
@@ -392,6 +422,8 @@ try {
   worker.stderr.on("data", (chunk) => {
     logs += chunk.toString();
   });
+
+  if (mode === "standalone") await verifyIdleWorker();
 
   const alpha = await cardFor(
     "notes.md",

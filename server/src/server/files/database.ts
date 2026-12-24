@@ -81,6 +81,9 @@ export async function hasHealthyImageWorker(
   return result.rows.length > 0;
 }
 
+const CLAIMABLE_PREVIEW_JOB = `revision = ? AND available_at <= ?
+  AND (status IN ('pending', 'retry') OR (status = 'processing' AND lease_expires_at <= ?))`;
+
 const FILES_COLUMNS = `
   id TEXT PRIMARY KEY NOT NULL CHECK(length(id) = 7),
   name TEXT NOT NULL,
@@ -734,6 +737,28 @@ export class FileRepository {
     };
   }
 
+  // A read-only hint. Only the child can claim a job, inside its transaction.
+  async hasClaimablePreviewJob(now = new Date()): Promise<boolean> {
+    await this.ready;
+    const timestamp = now.toISOString();
+    const result = await this.client.execute({
+      sql: `SELECT 1 WHERE EXISTS (
+        SELECT 1 FROM unfurl_artifact_jobs WHERE ${CLAIMABLE_PREVIEW_JOB}
+      ) OR EXISTS (
+        SELECT 1 FROM image_derivative_jobs WHERE ${CLAIMABLE_PREVIEW_JOB}
+      )`,
+      args: [
+        UNFURL_ARTIFACT_REVISION,
+        timestamp,
+        timestamp,
+        DERIVATIVE_REVISION,
+        timestamp,
+        timestamp,
+      ],
+    });
+    return result.rows.length > 0;
+  }
+
   async claimUnfurlArtifactJob(
     workerId: string,
     now = new Date(),
@@ -749,16 +774,15 @@ export class FileRepository {
       try {
         const candidate = await transaction.execute({
           sql: `SELECT file_id FROM unfurl_artifact_jobs
-            WHERE revision = ? AND available_at <= ?
+            WHERE ${CLAIMABLE_PREVIEW_JOB}
               AND (? IS NULL OR file_id = ?)
-              AND (status IN ('pending', 'retry') OR (status = 'processing' AND lease_expires_at <= ?))
             ORDER BY priority DESC, created_at ASC LIMIT 1`,
           args: [
             UNFURL_ARTIFACT_REVISION,
             nowIso,
-            onlyFileId ?? null,
-            onlyFileId ?? null,
             nowIso,
+            onlyFileId ?? null,
+            onlyFileId ?? null,
           ],
         });
         const fileId = candidate.rows[0]?.file_id;
@@ -935,17 +959,16 @@ export class FileRepository {
         const agingCutoff = new Date(now.getTime() - 5 * 60_000).toISOString();
         const candidate = await transaction.execute({
           sql: `SELECT file_id FROM image_derivative_jobs
-            WHERE revision = ? AND available_at <= ?
+            WHERE ${CLAIMABLE_PREVIEW_JOB}
               AND (? IS NULL OR file_id = ?)
-              AND (status IN ('pending', 'retry') OR (status = 'processing' AND lease_expires_at <= ?))
             ORDER BY CASE WHEN priority < 0 AND created_at <= ? THEN 101 ELSE priority END DESC,
               created_at ASC LIMIT 1`,
           args: [
             DERIVATIVE_REVISION,
             nowIso,
-            onlyFileId ?? null,
-            onlyFileId ?? null,
             nowIso,
+            onlyFileId ?? null,
+            onlyFileId ?? null,
             agingCutoff,
           ],
         });
