@@ -900,6 +900,11 @@ describe("rich unfurl routes", { concurrency: false }, () => {
       }),
       ogRouteContext(file.id),
     );
+    assert.equal(
+      first.headers.get("content-length"),
+      String(firstBytes.length),
+    );
+    assert.equal(head.headers.get("content-length"), String(firstBytes.length));
     assert.equal(head.status, first.status);
     assert.deepEqual([...head.headers.entries()], [...first.headers.entries()]);
     assert.equal(await head.text(), "");
