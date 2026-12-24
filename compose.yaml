@@ -52,7 +52,7 @@ services:
           fetch('http://127.0.0.1:3000/healthz')
           .then((response) => process.exit(response.ok ? 0 : 1))
           .catch(() => process.exit(1))
-      interval: 30s
+      interval: 60s
       timeout: 5s
       retries: 3
       start_period: 20s
@@ -89,7 +89,7 @@ services:
       - ${FS_SQLITE_DIR:-./runtime/sqlite}:/data/sqlite
     healthcheck:
       test: ["CMD", "node", "image-derivative-worker.cjs", "--healthcheck"]
-      interval: 30s
+      interval: 60s
       timeout: 5s
       retries: 3
       start_period: 20s
