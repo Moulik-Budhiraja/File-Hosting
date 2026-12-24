@@ -44,17 +44,13 @@ test("compose packages a bounded durable derivative worker with shared storage",
       compose,
     )?.[1];
   assert.ok(workerBlock, "worker service must be present");
+  assert.match(workerBlock, /cap_drop:\s*\n\s*- ALL/u);
+  assert.doesNotMatch(workerBlock, /cap_add:/u);
   assert.match(
     workerBlock,
-    /cap_drop:\s*\n\s*- ALL[\s\S]*cap_add:\s*\n\s*- SETGID\s*\n\s*- SETUID\s*\n\s*- NET_ADMIN\s*\n\s*- SYS_CHROOT\s*\n\s*- SYS_PTRACE\s*\n\s*- SYS_ADMIN/u,
-    "the worker's native render children require Bubblewrap's bounded capability set",
+    /security_opt:\s*\n\s*- no-new-privileges:true\s*\n\s*- apparmor=unconfined\s*\n\s*- seccomp=unconfined/u,
+    "the worker must start Bubblewrap in an unprivileged user namespace",
   );
-  assert.match(
-    workerBlock,
-    /security_opt:\s*\n\s*- apparmor=unconfined\s*\n\s*- seccomp=unconfined/u,
-    "the worker's outer profiles must allow Bubblewrap namespace setup",
-  );
-  assert.doesNotMatch(workerBlock, /no-new-privileges/u);
   assert.match(readme, /docker compose stop[^\n]*90 seconds/u);
   assert.doesNotMatch(readme, /docker compose stop[^\n]*30 seconds/u);
   assert.match(

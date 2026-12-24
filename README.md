@@ -129,14 +129,11 @@ process containment come from the platform sandbox: Darwin sandbox profiles deny
 network access and disallowed forks, while Linux production requires `/usr/bin/bwrap`
 with no network, `/data`, or process metadata, a read-only application mount, and
 writable `/tmp` only.
-The container drops every ordinary capability from its non-root server process and
-retains in the bounding set only Bubblewrap 0.8's required `SETGID`, `SETUID`,
-`NET_ADMIN`, `SYS_CHROOT`, `SYS_PTRACE`, and `SYS_ADMIN` capabilities for the sole
-setuid binary, `/usr/bin/bwrap`; every other setuid/setgid bit is removed during
-image construction. Docker's outer AppArmor and seccomp profiles are disabled
-because they deny the mount and pivot-root namespace operations Bubblewrap needs;
-the server remains non-root with zero effective capabilities, and Bubblewrap
-supplies the inner no-network, read-only application sandbox.
+The server and worker run as non-root users with all Docker capabilities
+dropped and privilege escalation disabled. The image strips all setuid and
+setgid bits. Bubblewrap uses unprivileged user namespaces, which the host
+must support. Docker's outer AppArmor and seccomp profiles are disabled so
+Bubblewrap can create its namespaces and mount the read-only application.
 Sandbox startup failure is fail-closed. Native media tools receive a private, mode-0600 snapshot
 path inside that restricted filesystem, fixed arguments, and
 FFmpeg's `file,pipe` protocol whitelist; its executable must match a tracked SHA-256

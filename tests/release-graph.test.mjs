@@ -395,26 +395,20 @@ test("production image uses glibc for the frozen packaged media binaries", async
   assert.match(dockerfile, /^FROM node:22-bookworm-slim AS builder/mu);
   assert.match(dockerfile, /^FROM node:22-bookworm-slim AS runner/mu);
   assert.doesNotMatch(dockerfile, /node:22-alpine|gcompat/u);
+  assert.doesNotMatch(dockerfile, /chmod 4755|! -path \/usr\/bin\/bwrap/u);
   assert.match(
     dockerfile,
-    /chmod 4755 \/usr\/bin\/bwrap/u,
-    "the non-root runtime must retain Bubblewrap's privileged launcher mode when nested user namespaces are unavailable",
-  );
-  assert.match(
-    dockerfile,
-    /find \/usr\/bin \/usr\/sbin \/bin \/sbin[\s\S]*! -path \/usr\/bin\/bwrap -exec chmod a-s/u,
-    "Bubblewrap must be the image's only setuid launcher",
+    /find \/usr\/bin \/usr\/sbin \/bin \/sbin .* -perm \/6000 -exec chmod a-s/u,
+    "Bubblewrap 0.12 rejects setuid execution",
   );
   const compose = await text("compose.yaml");
-  assert.match(
-    compose,
-    /cap_drop:\s*\n\s*- ALL[\s\S]*cap_add:\s*\n\s*- SETGID\s*\n\s*- SETUID\s*\n\s*- NET_ADMIN\s*\n\s*- SYS_CHROOT\s*\n\s*- SYS_PTRACE\s*\n\s*- SYS_ADMIN\s*\n/u,
-    "the container must expose only Bubblewrap 0.8's six required capabilities",
-  );
-  assert.match(
-    compose,
-    /security_opt:\s*\n\s*- apparmor=unconfined\s*\n\s*- seccomp=unconfined/u,
-    "Docker's outer AppArmor and seccomp profiles must not block Bubblewrap namespace setup",
+  assert.doesNotMatch(compose, /cap_add:/u);
+  assert.equal(
+    compose.match(
+      /cap_drop:\s*- ALL\s*security_opt:\s*- no-new-privileges:true\s*- apparmor=unconfined\s*- seccomp=unconfined/gu,
+    )?.length,
+    2,
+    "both services must run without capabilities or privilege escalation",
   );
 });
 
@@ -440,12 +434,14 @@ test("Compose runtime gate builds, starts, probes, diagnoses failures, and alway
   assert.match(runtime, /REQUIRE_DOCKER/u);
   assert.match(
     runtime,
-    /CapEff[\s\S]*CapBnd[\s\S]*2c10c0/u,
-    "the runtime gate must prove the server is unprivileged while only Bubblewrap's required capabilities remain bounded",
+    /CapEff[\s\S]*CapBnd[\s\S]*NoNewPrivs/u,
+    "the runtime gate must check both capability sets and no-new-privileges",
   );
-  assert.match(runtime, /stat -c %a \/usr\/bin\/bwrap/u);
+  assert.match(runtime, /stat -c %a \/usr\/bin\/bwrap.*= 755/u);
   assert.match(runtime, /\/proc\/self\/attr\/current[\s\S]*unconfined/u);
-  assert.match(runtime, /Seccomp[\s\S]*!==0/u);
+  assert.match(runtime, /HostConfig\.SecurityOpt[\s\S]*seccomp=unconfined/u);
+  assert.match(runtime, /docker compose up -d --wait --wait-timeout/u);
+  assert.match(runtime, /for service in server image-derivative-worker/u);
   assert.doesNotMatch(runtime, /\*\*\*/u);
   assert.match(runtime, /"Bea"\+"rer "\+process\.env\.FS_TOKEN/u);
   assert.match(

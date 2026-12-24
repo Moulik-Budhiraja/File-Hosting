@@ -268,10 +268,25 @@ const imageHead = await fetch(`${baseUrl}/og/${raster.id}.png`, {
   method: "HEAD",
 });
 assert.equal(imageHead.status, imageResponse.status);
-assert.equal(
-  imageHead.headers.get("content-length"),
-  String(imageBytes.length),
-);
+// Next strips framing headers when forwarding route responses. Check the
+// advertised length when present and require GET and HEAD to agree.
+for (const header of [
+  "content-type",
+  "content-length",
+  "cache-control",
+  "content-security-policy",
+  "referrer-policy",
+  "x-content-type-options",
+]) {
+  assert.equal(
+    imageHead.headers.get(header),
+    imageResponse.headers.get(header),
+    header,
+  );
+}
+const advertisedLength = imageResponse.headers.get("content-length");
+if (advertisedLength !== null)
+  assert.equal(advertisedLength, String(imageBytes.length));
 assert.equal(await imageHead.text(), "");
 
 const missingId = "0000000";

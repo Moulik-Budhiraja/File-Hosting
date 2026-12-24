@@ -2252,13 +2252,13 @@ describe("user repository", () => {
         password: MEMBER_CREDENTIAL,
         role: "member",
       });
-      const now = new Date("2026-07-31T12:00:00.000Z");
+      let now = new Date("2026-07-31T12:00:00.000Z");
 
       // revoke -> create -> list keeps the revoked record.
       const first = await repository.createApiKey(member.id, "first", now);
       await repository.revokeApiKey(first.id, member.id, false, now);
       await repository.createApiKey(member.id, "second", now);
-      const afterCreate = await repository.listApiKeys(member.id);
+      const afterCreate = await repository.listApiKeys(member.id, now);
       assert.equal(
         afterCreate.filter((key) => key.revokedAt !== null).length,
         1,
@@ -2267,15 +2267,15 @@ describe("user repository", () => {
       // Count bound: the final revocation itself leaves only the most recent
       // REVOKED_KEY_RETENTION_COUNT records visible and stored.
       for (let index = 0; index < REVOKED_KEY_RETENTION_COUNT + 5; index += 1) {
-        const later = new Date(now.getTime() + (index + 1) * 1000);
+        now = new Date(now.getTime() + 1000);
         const key = await repository.createApiKey(
           member.id,
           `churn-${index}`,
-          later,
+          now,
         );
-        await repository.revokeApiKey(key.id, member.id, false, later);
+        await repository.revokeApiKey(key.id, member.id, false, now);
       }
-      const bounded = await repository.listApiKeys(member.id);
+      const bounded = await repository.listApiKeys(member.id, now);
       assert.equal(
         bounded.filter((key) => key.revokedAt !== null).length,
         REVOKED_KEY_RETENTION_COUNT,
