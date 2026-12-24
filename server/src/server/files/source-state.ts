@@ -37,8 +37,7 @@ export async function sourceIdentityMatches(
 ): Promise<boolean> {
   const current = await captureSourceIdentity(service, file);
   return (
-    current !== null &&
-    current.dev === expected.dev &&
+    current?.dev === expected.dev &&
     current.ino === expected.ino &&
     current.size === expected.size &&
     current.mtimeNs === expected.mtimeNs &&
