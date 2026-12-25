@@ -1000,6 +1000,61 @@ async function videoPoster(
   }
 }
 
+// At this size even an uncompressed frame stays under MEDIA_OUTPUT_LIMIT.
+const FRAME_EDGE = 1_600;
+
+/**
+ * A whole frame in the video's own shape, unlike the cropped link card poster.
+ * It comes from a moment in, because many recordings open on a blank screen.
+ */
+export async function deriveVideoFrame(
+  input: RendererInput,
+): Promise<Buffer | null> {
+  try {
+    return await withVerifiedSnapshot(input, async (sourcePath) => {
+      const { duration, width, height } = await probeMedia(input, sourcePath);
+      if (!width || !height || width * height > 40_000_000)
+        throw new Error("unsupported video geometry");
+      const frameAt = (seconds: number) =>
+        runMediaCommand(
+          input,
+          packagedFfmpeg,
+          [
+            "-v",
+            "error",
+            "-nostdin",
+            "-protocol_whitelist",
+            "file,pipe",
+            "-threads",
+            "1",
+            "-ss",
+            String(seconds),
+            "-i",
+            sourcePath,
+            "-frames:v",
+            "1",
+            "-vf",
+            `scale=iw*sar:ih,setsar=1,scale=w='min(${FRAME_EDGE},iw)':h='min(${FRAME_EDGE},ih)':force_original_aspect_ratio=decrease:force_divisible_by=2`,
+            "-an",
+            "-sn",
+            "-dn",
+            "-f",
+            "image2pipe",
+            "-vcodec",
+            "png",
+            "pipe:1",
+          ],
+          MEDIA_OUTPUT_LIMIT,
+        );
+      const frame = await frameAt(Math.min(1, duration / 10));
+      // A one-frame video has nothing after its first instant.
+      return frame.length > 0 ? frame : await frameAt(0);
+    });
+  } catch {
+    return null;
+  }
+}
+
 async function audioArtwork(
   input: RendererInput,
 ): Promise<{ raster: Buffer; duration: string } | null> {

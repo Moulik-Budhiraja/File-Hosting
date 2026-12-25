@@ -55,8 +55,11 @@ export function Dialog({
     }
     const panel = panelRef.current;
     if (panel) {
-      const first = panel.querySelector<HTMLElement>(FOCUSABLE);
-      (first ?? panel).focus();
+      const first =
+        panel.querySelector<HTMLElement>("[data-autofocus]") ??
+        panel.querySelector<HTMLElement>(FOCUSABLE);
+      // A close button in the title is no place to start from.
+      (first?.closest(".dialog-header") ? panel : (first ?? panel)).focus();
     }
     return () => {
       for (const element of touched) {
@@ -139,7 +142,7 @@ export function Dialog({
           {titleAdornment ??
             (busy ? (
               <span className="dialog-hint" aria-hidden="true">
-                working…
+                Working…
               </span>
             ) : null)}
         </header>

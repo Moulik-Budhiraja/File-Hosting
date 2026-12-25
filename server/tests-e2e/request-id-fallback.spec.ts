@@ -55,21 +55,25 @@ test("supported HTTP browser flows use unique v4 ids without crypto.randomUUID",
     secureContext: true,
     protocol: "http:",
   });
-  await page.getByRole("button", { name: "New user" }).click();
+  await page.getByRole("button", { name: "Add person" }).click();
   await page.getByLabel("Username", { exact: true }).fill("fallback-id-user");
-  await page.getByRole("button", { name: "Create user" }).click();
-  await expect(page.getByText(/User created — fallback-id-user/)).toBeVisible();
+  await page
+    .getByRole("dialog")
+    .getByRole("button", { name: "Add person" })
+    .click();
+  const password = page.getByRole("dialog", {
+    name: "Password for fallback-id-user",
+  });
+  await expect(password).toBeVisible();
   await acknowledgeSecret(page);
 
-  const row = page.getByRole("row", { name: /fallback-id-user/ });
-  await row.getByRole("button", { name: /Reset password/ }).click();
+  await page.getByRole("button", { name: "fallback-id-user" }).click();
+  await page.getByRole("button", { name: "Reset password" }).click();
   await page
-    .getByRole("dialog", { name: /Reset password for fallback-id-user/ })
+    .getByRole("dialog", { name: "Reset password for fallback-id-user?" })
     .getByRole("button", { name: "Reset password" })
     .click();
-  await expect(
-    page.getByText(/Password reset — fallback-id-user/),
-  ).toBeVisible();
+  await expect(password).toBeVisible();
   await acknowledgeSecret(page);
 
   await page.goto("/keys");
@@ -107,21 +111,20 @@ test("all three identity mutations fail definitively and send nothing without a 
   const recovery =
     "Secure request IDs are unavailable. Use HTTPS or a supported browser.";
   await page.goto("/users");
-  await page.getByRole("button", { name: "New user" }).click();
+  await page.getByRole("button", { name: "Add person" }).click();
   await page.getByLabel("Username", { exact: true }).fill("must-not-create");
-  await page.getByRole("button", { name: "Create user" }).click();
+  const create = page
+    .getByRole("dialog")
+    .getByRole("button", { name: "Add person" });
+  await create.click();
   await expect(page.getByText(recovery)).toBeVisible();
-  await expect(page.getByRole("button", { name: "Create user" })).toBeEnabled();
+  await expect(create).toBeEnabled();
   await page.keyboard.press("Escape");
 
-  const row = page.getByRole("row", { name: new RegExp(target.username) });
-  await row
-    .getByRole("button", {
-      name: new RegExp(`Reset password for ${target.username}`),
-    })
-    .click();
+  await page.getByRole("button", { name: target.username }).click();
+  await page.getByRole("button", { name: "Reset password" }).click();
   const resetDialog = page.getByRole("dialog", {
-    name: new RegExp(`Reset password for ${target.username}`),
+    name: `Reset password for ${target.username}?`,
   });
   await resetDialog
     .getByRole("button", { name: "Reset password", exact: true })

@@ -26,6 +26,8 @@ export default defineConfig({
   timeout: 30_000,
   use: {
     baseURL: `http://127.0.0.1:${PORT}`,
+    // A control that never shows up fails the test well before its limit.
+    actionTimeout: 10_000,
   },
   webServer: {
     command: "node scripts/start-e2e-server.mjs",

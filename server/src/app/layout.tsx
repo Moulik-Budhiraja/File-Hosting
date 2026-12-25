@@ -1,4 +1,6 @@
 import "@/styles/globals.css";
+import "@/styles/library.css";
+import "@/styles/settings.css";
 
 import { type Metadata } from "next";
 

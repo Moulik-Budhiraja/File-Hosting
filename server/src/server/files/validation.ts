@@ -1,6 +1,13 @@
 import { AppError } from "./errors";
 import { hasUnsafeDisplayText } from "./text-safety";
-import { BASE62_ID_PATTERN, type ArchiveType, type Visibility } from "./types";
+import {
+  BASE62_ID_PATTERN,
+  FILE_KINDS,
+  type ArchiveType,
+  type FileKind,
+  type Visibility,
+} from "./types";
+
 export function validateId(id: string): string {
   if (!BASE62_ID_PATTERN.test(id)) {
     throw new AppError(
@@ -138,4 +145,37 @@ export function parseLimit(value: string | null): number {
     );
   }
   return parsed;
+}
+
+export function parseKind(value: string | null): FileKind | undefined {
+  if (value === null || value === "") return undefined;
+  const kind = FILE_KINDS.find((name) => name === value);
+  if (!kind) {
+    throw new AppError(
+      400,
+      "invalid_kind",
+      "kind must be image, video, or other",
+    );
+  }
+  return kind;
+}
+
+/** Only the literal "me" is accepted, resolved server-side so the filter
+ * runs in SQL before pagination. */
+export function ownerFilter(
+  value: string | null,
+  userId: string | null,
+): string | undefined {
+  if (value === null) return undefined;
+  if (value !== "me") {
+    throw new AppError(400, "invalid_owner", "owner must be 'me'");
+  }
+  if (!userId) {
+    throw new AppError(
+      400,
+      "invalid_owner",
+      "owner=me requires a user credential",
+    );
+  }
+  return userId;
 }

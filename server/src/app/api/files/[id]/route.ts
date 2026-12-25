@@ -23,7 +23,15 @@ export async function GET(
   try {
     const id = validateId((await context.params).id);
     const { service, file } = await getAuthorizedFile(request, id);
-    return json(service.toMetadata(file));
+    const [storedImages, dimensions] = await Promise.all([
+      service.repository.storedImageSizes([file.id]),
+      service.imageDimensions(file),
+    ]);
+    return json({
+      ...service.toMetadata(file),
+      stored_image: storedImages.get(file.id) ?? null,
+      dimensions,
+    });
   } catch (error) {
     return errorResponse(error);
   }

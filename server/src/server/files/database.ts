@@ -1,21 +1,22 @@
 import path from "node:path";
 
-import {
-  createClient,
-  type Client,
-  type InValue,
-  type Row,
-} from "@libsql/client";
+import type { Client, InValue, Row } from "@libsql/client";
+
+import { plainSpaces } from "@/lib/names";
 
 import {
   beginWriteTransaction,
   closeWriteTransaction,
+  openDatabase,
   runDatabaseWrite,
 } from "../database/write-transaction";
 import { prepareLocalDatabaseDirectory } from "./database-url";
 import { AppError } from "./errors";
 import type {
+  AccessScope,
   ArchiveType,
+  ImageSize,
+  LibrarySummary,
   ListFilesOptions,
   ListFilesResult,
   StoredFile,
@@ -23,6 +24,7 @@ import type {
   Visibility,
 } from "./types";
 import {
+  DERIVATIVE_IMAGE_MIME_TYPES,
   DERIVATIVE_REVISION,
   type DerivativeProfileName,
 } from "./image-derivative-contract";
@@ -80,6 +82,10 @@ export async function hasHealthyImageWorker(
   });
   return result.rows.length > 0;
 }
+
+const IMAGE_BACKFILL_PRIORITY = -10;
+const STILL_BACKFILL_PRIORITY = -20;
+const STILL_BACKFILL_MAX_UNSETTLED = 2;
 
 const CLAIMABLE_PREVIEW_JOB = `revision = ? AND available_at <= ?
   AND (status IN ('pending', 'retry') OR (status = 'processing' AND lease_expires_at <= ?))`;
@@ -192,6 +198,14 @@ CREATE INDEX IF NOT EXISTS unfurl_artifact_jobs_claim_idx
 ${Object.values(FILE_INDEXES)
   .map((sql) => sql.replace("CREATE INDEX", "CREATE INDEX IF NOT EXISTS"))
   .join(";\n")};
+
+-- Kept out of FILE_INDEXES: a missing entry there rebuilds the whole table.
+CREATE INDEX IF NOT EXISTS files_visibility_created_idx
+  ON files(visibility, created_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS files_owner_created_idx
+  ON files(owner_id, created_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS files_archive_created_idx
+  ON files(created_at DESC, id DESC) WHERE archive = 'tar.gz';
 `;
 
 function normalizeSchemaSql(sql: string): string {
@@ -369,6 +383,52 @@ function fileFromRow(row: Row, tags: string[]): StoredFile {
   };
 }
 
+function accessClause(
+  access: AccessScope,
+): { sql: string; args: InValue[] } | null {
+  if (access.role === "admin") return null;
+  if (access.role === "anonymous")
+    return { sql: "f.visibility = 'public'", args: [] };
+  return {
+    // The + keeps SQLite on the newest-first index. Without it, it collects
+    // every readable file and sorts them all to return one page.
+    sql: "(+f.visibility IN ('public', 'protected') OR (+f.visibility = 'private' AND +f.owner_id = ?))",
+    args: [access.userId],
+  };
+}
+
+const KIND_CLAUSES = {
+  image: "f.mime_type LIKE 'image/%'",
+  video: "f.mime_type LIKE 'video/%'",
+  other: "f.mime_type NOT LIKE 'image/%' AND f.mime_type NOT LIKE 'video/%'",
+};
+
+/** Letter by letter, since a letter can depend on the one after it. */
+const small = (text: string) =>
+  Array.from(text, (letter) => letter.toLocaleLowerCase("en-US")).join("");
+
+/** SQLite ignores case in the letters A to Z only. This makes the other
+ * letters of a search small in what is searched as well. */
+function smallLetters(
+  column: string,
+  search: string,
+): { sql: string; args: string[] } {
+  let sql = column;
+  const args: string[] = [];
+  for (const letter of new Set(search.match(/\P{ASCII}/gu))) {
+    const wanted = small(letter);
+    for (const capital of new Set([
+      letter,
+      wanted.toLocaleUpperCase("en-US"),
+    ])) {
+      if (capital === wanted || small(capital) !== wanted) continue;
+      sql = `replace(${sql}, ?, ?)`;
+      args.push(capital, wanted);
+    }
+  }
+  return { sql, args };
+}
+
 function escapeLike(value: string): string {
   return value.replace(/[\\%_]/gu, "\\$&");
 }
@@ -406,6 +466,7 @@ export function decodeCursor(value: string): { createdAt: string; id: string } {
 
 export class FileRepository {
   private readonly ready: Promise<void>;
+  private readonly summaries = new Map<string, Promise<LibrarySummary>>();
 
   constructor(
     private readonly client: Client,
@@ -417,7 +478,7 @@ export class FileRepository {
   static async create(databaseUrl: string): Promise<FileRepository> {
     await prepareLocalDatabaseDirectory(databaseUrl);
     const repository = new FileRepository(
-      createClient({ url: databaseUrl, intMode: "number" }),
+      openDatabase(databaseUrl),
       databaseUrl,
     );
     await repository.ensureReady();
@@ -536,6 +597,15 @@ export class FileRepository {
     return runDatabaseWrite(this.databaseUrl, task);
   }
 
+  /** For writes that change which files or tags exist. */
+  private async runContentWrite<T>(task: () => Promise<T>): Promise<T> {
+    try {
+      return await this.runWrite(task);
+    } finally {
+      this.summaries.clear();
+    }
+  }
+
   async ensureReady(): Promise<void> {
     await this.ready;
   }
@@ -605,7 +675,7 @@ export class FileRepository {
     enqueueUnfurlArtifact = file.visibility === "public",
   ): Promise<StoredFile> {
     await this.ready;
-    return this.runWrite(async () => {
+    return this.runContentWrite(async () => {
       const transaction = await beginWriteTransaction(this.client, {
         retryBusy: true,
       });
@@ -1154,6 +1224,45 @@ export class FileRepository {
     });
   }
 
+  /** Replaces a type that turned out to be wrong, and the job it led to. */
+  async correctMimeType(
+    { id, sha256, mimeType }: StoredFile,
+    correct: string,
+  ): Promise<void> {
+    await this.ready;
+    const now = new Date().toISOString();
+    const same = "id = ? AND sha256 = ? AND mime_type = ?";
+    const args = [id, sha256, mimeType];
+    await this.runContentWrite(async () => {
+      await this.client.batch(
+        [
+          {
+            sql: `DELETE FROM image_derivative_jobs WHERE file_id IN
+              (SELECT id FROM files WHERE ${same})`,
+            args,
+          },
+          // The link preview was made for the old type, or not at all.
+          {
+            sql: `INSERT INTO unfurl_artifact_jobs
+                (file_id, revision, status, priority, attempts, available_at, lease_owner, lease_expires_at, last_error, created_at, updated_at)
+              SELECT id, ?, 'pending', 0, 0, ?, NULL, NULL, NULL, ?, ?
+                FROM files WHERE ${same} AND visibility = 'public'
+              ON CONFLICT(file_id, revision) DO UPDATE SET status = 'pending',
+                attempts = 0, available_at = excluded.available_at,
+                lease_owner = NULL, lease_expires_at = NULL, last_error = NULL,
+                updated_at = excluded.updated_at`,
+            args: [UNFURL_ARTIFACT_REVISION, now, now, now, ...args],
+          },
+          {
+            sql: `UPDATE files SET mime_type = ?, updated_at = ? WHERE ${same}`,
+            args: [correct, now, ...args],
+          },
+        ],
+        "write",
+      );
+    });
+  }
+
   async enqueueDerivativeBackfill(
     limit = 4,
     now = new Date(),
@@ -1189,27 +1298,64 @@ export class FileRepository {
             SET next_grant_at = ?, updated_at = ? WHERE singleton = 1`,
           args: [new Date(now.getTime() + 60_000).toISOString(), timestamp],
         });
-        const result = await transaction.execute({
-          sql: `INSERT INTO image_derivative_jobs
+        const enqueue = async (
+          mimeCondition: string,
+          mimeArgs: readonly string[],
+          priority: number,
+          grant: number,
+        ): Promise<number> => {
+          const result = await transaction.execute({
+            sql: `INSERT INTO image_derivative_jobs
             (file_id, revision, status, priority, attempts, available_at, lease_owner, lease_expires_at, last_error, created_at, updated_at)
-            SELECT f.id, ?, 'pending', -10, 0, ?, NULL, NULL, NULL, ?, ?
+            SELECT f.id, ?, 'pending', ?, 0, ?, NULL, NULL, NULL, ?, ?
             FROM files f
-            WHERE f.mime_type IN ('image/avif', 'image/gif', 'image/heic', 'image/heif', 'image/jpeg', 'image/png', 'image/tiff', 'image/webp')
+            WHERE (${mimeCondition})
               AND NOT EXISTS (SELECT 1 FROM image_derivative_jobs j WHERE j.file_id = f.id AND j.revision = ?)
               AND NOT EXISTS (SELECT 1 FROM image_derivatives d WHERE d.file_id = f.id AND d.revision = ?)
             ORDER BY f.created_at ASC, f.id ASC LIMIT ?`,
-          args: [
-            DERIVATIVE_REVISION,
-            timestamp,
-            timestamp,
-            timestamp,
-            DERIVATIVE_REVISION,
-            DERIVATIVE_REVISION,
-            boundedLimit,
-          ],
+            args: [
+              DERIVATIVE_REVISION,
+              priority,
+              timestamp,
+              timestamp,
+              timestamp,
+              ...mimeArgs,
+              DERIVATIVE_REVISION,
+              DERIVATIVE_REVISION,
+              grant,
+            ],
+          });
+          return result.rowsAffected;
+        };
+        const images = await enqueue(
+          `f.mime_type IN (${DERIVATIVE_IMAGE_MIME_TYPES.map(() => "?").join(", ")})`,
+          DERIVATIVE_IMAGE_MIME_TYPES,
+          IMAGE_BACKFILL_PRIORITY,
+          boundedLimit,
+        );
+        // Video and PDF work is slower and ages ahead of new uploads, so it
+        // takes only leftover slots and never piles up behind a slow worker.
+        const unsettled = await transaction.execute({
+          sql: `SELECT COUNT(*) AS count FROM image_derivative_jobs
+            WHERE revision = ? AND priority = ?
+              AND status IN ('pending', 'processing', 'retry')`,
+          args: [DERIVATIVE_REVISION, STILL_BACKFILL_PRIORITY],
         });
+        const stillGrant = Math.min(
+          boundedLimit - images,
+          STILL_BACKFILL_MAX_UNSETTLED - rowNumber(unsettled.rows[0]!, "count"),
+        );
+        const stills =
+          stillGrant > 0
+            ? await enqueue(
+                "f.mime_type = 'application/pdf' OR f.mime_type GLOB 'video/*'",
+                [],
+                STILL_BACKFILL_PRIORITY,
+                stillGrant,
+              )
+            : 0;
         await transaction.commit();
-        return result.rowsAffected;
+        return images + stills;
       } catch (error) {
         await transaction.rollback();
         throw error;
@@ -1292,26 +1438,36 @@ export class FileRepository {
     await this.ready;
     const where: string[] = [];
     const args: InValue[] = [];
-    const access = options.access ?? { role: "admin", userId: null };
-    if (access.role === "anonymous") {
-      where.push("f.visibility = 'public'");
-    } else if (access.role === "member") {
-      where.push(
-        "(f.visibility IN ('public', 'protected') OR (f.visibility = 'private' AND f.owner_id = ?))",
-      );
-      args.push(access.userId);
+    const access = accessClause(
+      options.access ?? { role: "admin", userId: null },
+    );
+    if (access) {
+      where.push(access.sql);
+      args.push(...access.args);
     }
 
+    if (options.kind) where.push(KIND_CLAUSES[options.kind]);
+    if (options.untagged) {
+      where.push(
+        "NOT EXISTS (SELECT 1 FROM file_tags any_ft WHERE any_ft.file_id = f.id)",
+      );
+    }
     if (options.q) {
-      const search = `%${escapeLike(options.q.toLocaleLowerCase("en-US"))}%`;
+      const search = plainSpaces(options.q);
+      const pattern = `%${escapeLike(small(search))}%`;
+      const name = smallLetters(
+        "replace(replace(f.name, char(8239), ' '), char(160), ' ')",
+        search,
+      );
+      const tag = smallLetters("search_ft.tag_name", search);
       where.push(`(
-        lower(f.name) LIKE ? ESCAPE '\\'
-        OR EXISTS (
-          SELECT 1 FROM file_tags search_ft
-          WHERE search_ft.file_id = f.id AND lower(search_ft.tag_name) LIKE ? ESCAPE '\\'
+        ${name.sql} LIKE ? ESCAPE '\\'
+        OR f.id IN (
+          SELECT search_ft.file_id FROM file_tags search_ft
+          WHERE ${tag.sql} LIKE ? ESCAPE '\\'
         )
       )`);
-      args.push(search, search);
+      args.push(...name.args, pattern, ...tag.args, pattern);
     }
     if (options.name) {
       where.push("f.name GLOB ?");
@@ -1331,19 +1487,15 @@ export class FileRepository {
       args.push(options.owner);
     }
     for (const tag of options.tags) {
-      where.push(`EXISTS (
-        SELECT 1 FROM file_tags filter_ft
-        WHERE filter_ft.file_id = f.id AND filter_ft.tag_name = ? COLLATE NOCASE
+      where.push(`f.id IN (
+        SELECT filter_ft.file_id FROM file_tags filter_ft
+        WHERE filter_ft.tag_name = ? COLLATE NOCASE
       )`);
       args.push(tag);
     }
     if (options.cursor) {
-      where.push("(f.created_at < ? OR (f.created_at = ? AND f.id < ?))");
-      args.push(
-        options.cursor.createdAt,
-        options.cursor.createdAt,
-        options.cursor.id,
-      );
+      where.push("(f.created_at, f.id) < (?, ?)");
+      args.push(options.cursor.createdAt, options.cursor.id);
     }
 
     const result = await this.client.execute({
@@ -1355,7 +1507,11 @@ export class FileRepository {
     });
     const hasMore = result.rows.length > options.limit;
     const rows = result.rows.slice(0, options.limit);
-    const tags = await this.tagsForIds(rows.map((row) => rowString(row, "id")));
+    const ids = rows.map((row) => rowString(row, "id"));
+    const [tags, storedImages] = await Promise.all([
+      this.tagsForIds(ids),
+      this.storedImageSizes(ids),
+    ]);
     const files = rows.map((row) => {
       const id = rowString(row, "id");
       return fileFromRow(row, tags.get(id) ?? []);
@@ -1363,10 +1519,112 @@ export class FileRepository {
     const last = files.at(-1);
     return {
       files,
+      storedImages,
       nextCursor:
         hasMore && last
           ? encodeCursor({ createdAt: last.createdAt, id: last.id })
           : null,
+    };
+  }
+
+  /** Size of the largest stored copy of each file that has one. */
+  async storedImageSizes(ids: string[]): Promise<Map<string, ImageSize>> {
+    await this.ready;
+    if (ids.length === 0) return new Map();
+    const result = await this.client.execute({
+      sql: `SELECT file_id, width, height FROM image_derivatives
+        WHERE revision = ? AND profile = 'standard'
+          AND file_id IN (${ids.map(() => "?").join(", ")})`,
+      args: [DERIVATIVE_REVISION, ...ids],
+    });
+    return new Map(
+      result.rows.map((row) => [
+        rowString(row, "file_id"),
+        { width: rowNumber(row, "width"), height: rowNumber(row, "height") },
+      ]),
+    );
+  }
+
+  /** Counts and sizes for the tag list, limited to what this viewer can see.
+   * Remembered until a file changes, because it reads every row. */
+  summary(options: {
+    access: AccessScope;
+    owner?: string;
+  }): Promise<LibrarySummary> {
+    const key = JSON.stringify([
+      options.access.role,
+      options.access.role === "member" ? options.access.userId : null,
+      options.owner ?? null,
+    ]);
+    const known = this.summaries.get(key);
+    if (known) return known;
+    const summary = this.readSummary(options);
+    this.summaries.set(key, summary);
+    summary.catch(() => this.summaries.delete(key));
+    return summary;
+  }
+
+  private async readSummary(options: {
+    access: AccessScope;
+    owner?: string;
+  }): Promise<LibrarySummary> {
+    await this.ready;
+    const where: string[] = [];
+    const args: InValue[] = [];
+    const access = accessClause(options.access);
+    if (access) {
+      where.push(access.sql);
+      args.push(...access.args);
+    }
+    if (options.owner) {
+      where.push("f.owner_id = ?");
+      args.push(options.owner);
+    }
+    const filter = where.length > 0 ? `WHERE ${where.join(" AND ")}` : "";
+    const totals = `COUNT(*) AS count, COALESCE(SUM(f.size), 0) AS bytes,
+      MAX(f.created_at) AS last_uploaded_at`;
+    const [all, untagged, tags] = await Promise.all([
+      this.client.execute({
+        sql: `SELECT ${totals} FROM files f ${filter}`,
+        args,
+      }),
+      this.client.execute({
+        sql: `SELECT ${totals} FROM files f
+          ${filter ? `${filter} AND` : "WHERE"} NOT EXISTS (
+            SELECT 1 FROM file_tags ft WHERE ft.file_id = f.id
+          )`,
+        args,
+      }),
+      this.client.execute({
+        sql: `SELECT t.name AS name, ${totals}
+          FROM file_tags ft
+          JOIN tags t ON t.name = ft.tag_name
+          JOIN files f ON f.id = ft.file_id
+          ${filter}
+          GROUP BY t.name
+          ORDER BY last_uploaded_at DESC, t.name`,
+        args,
+      }),
+    ]);
+    const total = all.rows[0]!;
+    const loose = untagged.rows[0]!;
+    return {
+      count: rowNumber(total, "count"),
+      bytes: rowNumber(total, "bytes"),
+      untagged:
+        rowNumber(loose, "count") > 0
+          ? {
+              count: rowNumber(loose, "count"),
+              bytes: rowNumber(loose, "bytes"),
+              lastUploadedAt: rowString(loose, "last_uploaded_at"),
+            }
+          : null,
+      tags: tags.rows.map((row) => ({
+        name: rowString(row, "name"),
+        count: rowNumber(row, "count"),
+        bytes: rowNumber(row, "bytes"),
+        lastUploadedAt: rowString(row, "last_uploaded_at"),
+      })),
     };
   }
 
@@ -1380,7 +1638,7 @@ export class FileRepository {
     actorUserId?: string | null,
   ): Promise<StoredFile | null> {
     await this.ready;
-    return this.runWrite(async () => {
+    return this.runContentWrite(async () => {
       const current = await this.get(id);
       if (!current) return null;
 
@@ -1534,7 +1792,7 @@ export class FileRepository {
     actorUserId?: string | null,
   ): Promise<StoredFile | null> {
     await this.ready;
-    return this.runWrite(async () => {
+    return this.runContentWrite(async () => {
       const file = await this.get(id);
       if (!file) return null;
       const result = await this.client.execute({

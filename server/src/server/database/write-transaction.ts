@@ -1,6 +1,12 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 
-import type { Client, Transaction } from "@libsql/client";
+import {
+  createClient,
+  type Client,
+  type InStatement,
+  type Transaction,
+  type TransactionMode,
+} from "@libsql/client";
 
 interface PendingWrite {
   start: () => void;
@@ -117,6 +123,119 @@ async function configureConnection(
   );
 }
 
+const BEGIN: Record<TransactionMode, string> = {
+  write: "BEGIN IMMEDIATE",
+  read: "BEGIN TRANSACTION READONLY",
+  deferred: "BEGIN DEFERRED",
+};
+
+/** A transaction that hands its connection back when it is over. */
+class PooledTransaction implements Transaction {
+  private open = true;
+
+  constructor(
+    private readonly connection: Client,
+    private readonly release: (connection: Client, usable: boolean) => void,
+  ) {}
+
+  get closed(): boolean {
+    return !this.open;
+  }
+
+  async execute(statement: InStatement) {
+    this.assertOpen();
+    return this.connection.execute(statement);
+  }
+
+  async batch(statements: InStatement[]) {
+    const results = [];
+    for (const statement of statements)
+      results.push(await this.execute(statement));
+    return results;
+  }
+
+  executeMultiple(): Promise<void> {
+    // The connection's own version rolls back whatever it was called inside.
+    return Promise.reject(new Error("not available inside a transaction"));
+  }
+
+  async commit(): Promise<void> {
+    this.assertOpen();
+    // Closed at once, so nothing can slip in behind the commit.
+    this.open = false;
+    try {
+      await this.connection.execute("COMMIT");
+    } catch (error) {
+      // The changes are still pending, and close undoes them.
+      this.open = true;
+      throw error;
+    }
+    this.release(this.connection, true);
+  }
+
+  async rollback(): Promise<void> {
+    if (!this.open) return;
+    this.open = false;
+    let usable = true;
+    try {
+      await this.connection.execute("ROLLBACK");
+    } catch {
+      // A full disk, for one, makes SQLite roll back by itself. That error is
+      // the one to report, and closing the connection ends anything left.
+      usable = false;
+    }
+    this.release(this.connection, usable);
+  }
+
+  close(): void {
+    void this.rollback();
+  }
+
+  private assertOpen(): void {
+    if (!this.open) throw new Error("the transaction is over");
+  }
+}
+
+/**
+ * Opens a database whose transactions share connections. Only for files: over
+ * a network each statement may use a connection of its own.
+ * `@libsql/client` hands each transaction a connection for good and never
+ * closes it, so every write used to leave one open.
+ */
+export function openDatabase(url: string): Client {
+  const options = { url, intMode: "number" } as const;
+  const client = createClient(options);
+  if (!url.startsWith("file:")) return client;
+  const idle: Client[] = [];
+  const release = (connection: Client, usable: boolean) => {
+    if (usable && !client.closed) idle.push(connection);
+    else connection.close();
+  };
+
+  client.transaction = async (mode: TransactionMode = "write") => {
+    // Read from the main connection, which the caller has just configured.
+    const { rows } = await client.execute("PRAGMA foreign_keys");
+    const connection = idle.pop() ?? createClient(options);
+    try {
+      await configureConnection(connection, {
+        foreignKeys: Number(rows[0]?.[0]) !== 0,
+      });
+      await connection.execute(BEGIN[mode]);
+    } catch (error) {
+      release(connection, isDatabaseBusy(error));
+      throw error;
+    }
+    return new PooledTransaction(connection, release);
+  };
+
+  const close = client.close.bind(client);
+  client.close = () => {
+    close();
+    for (const connection of idle.splice(0)) connection.close();
+  };
+  return client;
+}
+
 export async function configuredWrite<T>(
   client: Client,
   run: () => Promise<T>,
@@ -166,7 +285,7 @@ export async function closeWriteTransaction(
   options: { foreignKeys?: boolean } = {},
 ): Promise<void> {
   // Commit/rollback has already established the mutation outcome. Cleanup or
-  // replacement-connection failures must not turn that outcome into a false
+  // configuration failures must not turn that outcome into a false
   // API failure that invites an unsafe retry. Every later write configures its
   // connection again before use.
   try {
@@ -175,8 +294,7 @@ export async function closeWriteTransaction(
     // Best-effort client cleanup after the database outcome is final.
   }
   try {
-    // @libsql/client detaches the transaction's connection. Configure the
-    // lazily opened replacement immediately when it is available.
+    // A migration that turned foreign keys off turns them on again here.
     await configureConnection(client, options);
   } catch {
     // The next write retries this configuration before it starts.

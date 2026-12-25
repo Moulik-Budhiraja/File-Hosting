@@ -1,12 +1,12 @@
-"use client";
+import { loadConsole } from "@/server/console/load";
+import { Console } from "@/ui/Console";
 
-import { ApiKeysView } from "@/ui/ApiKeys";
-import { ConsolePage } from "@/ui/ConsoleShell";
+export const dynamic = "force-dynamic";
 
-export default function KeysPage() {
-  return (
-    <ConsolePage active="keys" title="API Keys">
-      <ApiKeysView />
-    </ConsolePage>
-  );
+export default async function Page({
+  searchParams,
+}: {
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
+}) {
+  return <Console data={await loadConsole("keys", await searchParams)} />;
 }

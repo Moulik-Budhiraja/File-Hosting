@@ -1,6 +1,12 @@
-import { afterEach, expect, test, vi } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 
-import { ApiError, apiFetch } from "./api";
+import {
+  ApiError,
+  apiFetch,
+  doubtSession,
+  onSessionReplaced,
+  settleSession,
+} from "./api";
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -157,4 +163,130 @@ test("login requests skip the unauthorized handler so bad credentials stay inlin
   } finally {
     release();
   }
+});
+
+describe("when someone else may have signed in", () => {
+  const later = () => new Promise((done) => setTimeout(done, 5));
+  /** Says how a request ended, or "waiting". */
+  const follow = (request: Promise<unknown>) => {
+    const seen = { state: "waiting" };
+    request.then(
+      () => (seen.state = "answered"),
+      () => (seen.state = "failed"),
+    );
+    return seen;
+  };
+  afterEach(() => settleSession({ replaced: false }));
+
+  test("nothing is sent until it is known who it is, signing out included", async () => {
+    const fetch = vi.fn(async () => jsonResponse(200, {}));
+    vi.stubGlobal("fetch", fetch);
+    doubtSession(() => new Promise(() => undefined));
+    const signOut = follow(
+      apiFetch("/api/auth/logout", {
+        method: "POST",
+        skipUnauthorizedHandler: true,
+      }),
+    );
+    await later();
+    expect(fetch).not.toHaveBeenCalled();
+    settleSession({ replaced: false });
+    await later();
+    expect(fetch).toHaveBeenCalledOnce();
+    expect(signOut.state).toBe("answered");
+  });
+
+  test("whatever the last person asked for is never answered", async () => {
+    const answers: Array<(response: Response | Error) => void> = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        () =>
+          new Promise<Response>((resolve, reject) =>
+            answers.push((answer) =>
+              answer instanceof Error ? reject(answer) : resolve(answer),
+            ),
+          ),
+      ),
+    );
+    const stored = follow(apiFetch("/api/api-keys", { method: "POST" }));
+    const lost = follow(apiFetch("/api/api-keys", { method: "POST" }));
+    doubtSession(() => new Promise(() => undefined));
+    const held = follow(apiFetch("/api/api-keys", { method: "POST" }));
+    settleSession({ replaced: true });
+    answers[0]!(jsonResponse(201, {}));
+    answers[1]!(new TypeError("Failed to fetch"));
+    await later();
+    // An answer, a failure to retry after, or a turn: none of them comes.
+    expect([stored, lost, held].map((each) => each.state)).toEqual([
+      "waiting",
+      "waiting",
+      "waiting",
+    ]);
+    expect(answers).toHaveLength(2);
+    // The next person's requests go through.
+    const next = follow(apiFetch("/api/api-keys"));
+    answers[2]!(jsonResponse(200, {}));
+    await later();
+    expect(next.state).toBe("answered");
+  });
+
+  test("a check that is overtaken holds nothing up", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => jsonResponse(200, {})),
+    );
+    // Never comes back, as with a connection that hangs.
+    doubtSession(() => new Promise(() => undefined));
+    const waiting = follow(apiFetch("/api/files"));
+    await later();
+    doubtSession(async () => settleSession({ replaced: false }));
+    settleSession({ replaced: false });
+    await later();
+    expect(waiting.state).toBe("answered");
+  });
+
+  test("when the check that took over fails, waiting ends and nothing is sent later", async () => {
+    const fetch = vi.fn(async () => jsonResponse(200, {}));
+    vi.stubGlobal("fetch", fetch);
+    doubtSession(() => new Promise(() => undefined));
+    const signOut = follow(apiFetch("/api/auth/logout", { method: "POST" }));
+    await later();
+    doubtSession(async () => undefined);
+    await later();
+    expect(signOut.state).toBe("failed");
+    settleSession({ replaced: false });
+    await later();
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  test("a check without an answer fails what waits on it, and nothing is sent", async () => {
+    const fetch = vi.fn(async () => jsonResponse(200, {}));
+    vi.stubGlobal("fetch", fetch);
+    doubtSession(async () => undefined);
+    const waiting = follow(apiFetch("/api/files"));
+    await later();
+    expect(waiting.state).toBe("failed");
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  test("everyone is told before the next request goes out", async () => {
+    const order: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) => {
+        order.push(url);
+        return jsonResponse(200, {});
+      }),
+    );
+    const release = onSessionReplaced(() => {
+      order.push("told");
+      void apiFetch("/api/next");
+    });
+    doubtSession(() => new Promise(() => undefined));
+    settleSession({ replaced: true });
+    await later();
+    release();
+    expect(order).toEqual(["told", "/api/next"]);
+  });
 });

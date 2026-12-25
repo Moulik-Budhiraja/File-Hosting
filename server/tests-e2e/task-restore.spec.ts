@@ -1,15 +1,16 @@
-import { expect, test } from "@playwright/test";
-
-import { type BrowserContext, type Page } from "@playwright/test";
+import { expect, test, type BrowserContext, type Page } from "@playwright/test";
 
 import {
   ADMIN,
   createApiKeyFor,
   ensureUser,
+  fileItem,
+  librarySearch,
   nextAddress,
   seedAggregateKeys,
+  seedLibrary,
   signInContext,
-  uploadFile,
+  viewer,
   type SeededUser,
 } from "./helpers";
 
@@ -44,66 +45,47 @@ async function relogin(
   await page.getByLabel("Password").fill(password);
   await page.getByRole("button", { name: "Sign in" }).click();
   await page.waitForURL(landing);
-  // The task view only mounts once the identity resolves; without this
-  // the assertions race the session fetch.
-  await expect(page.getByText("loading session…")).toHaveCount(0);
 }
 
-// P3-1 regression: reauthentication must restore the COMPLETE task state
-// — current cursor, backward pagination history, and the selected record
-// — and stale cursors must degrade safely.
+// P3-1 regression: signing in again must return to the COMPLETE task: the same
+// search, filters, page and opened record. Stale ones must degrade safely.
 
-test("expiry on Files page 2 with a selection restores page, history, and selection after reauth", async ({
+test("expiry in the library returns to the same tag, search and opened file", async ({
   context,
   page,
   baseURL,
 }) => {
-  const owner = await ensureUser(baseURL!, "restore-owner", "member");
-  const bearer = await createApiKeyFor(baseURL!, owner.id, "restore-key");
-  // 52 owned files → Mine spans two pages of 50.
-  for (let index = 0; index < 52; index += 1) {
-    await uploadFile(baseURL!, bearer, `restore-${index}.txt`, "private");
-  }
-  await signInContext(context, baseURL!, owner.username, owner.password);
-  await page.goto("/files");
-  await expect(page.getByRole("button", { name: "next →" })).toBeEnabled();
+  const { user, ids } = await seedLibrary(baseURL!, "restore-owner", [
+    { name: "restore-a.txt", tags: ["Restore"], visibility: "private" },
+    { name: "restore-b.txt", tags: ["Restore"], visibility: "private" },
+    { name: "elsewhere.txt" },
+  ]);
+  await signInContext(context, baseURL!, user.username, user.password);
+  await page.goto("/files?tag=Restore&kind=other&visibility=private");
+  await librarySearch(page).fill("restore-");
+  await fileItem(page, "restore-a.txt").getByRole("link").click();
+  await expect(viewer(page, "restore-a.txt")).toBeVisible();
+  const task = new URL(page.url());
+  expect(Object.fromEntries(task.searchParams)).toEqual({
+    tag: "Restore",
+    kind: "other",
+    visibility: "private",
+    q: "restore-",
+    sel: ids["restore-a.txt"],
+  });
 
-  // Page 2, then select a record.
-  await page.getByRole("button", { name: "next →" }).click();
-  await expect(page.getByRole("button", { name: "← prev" })).toBeEnabled();
-  const rowButton = page.locator("tbody .row-open").first();
-  const selectedName = (await rowButton.innerText()).split("\n")[0]!.trim();
-  await rowButton.click();
-  await expect(
-    page.getByRole("heading", { name: new RegExp(selectedName) }),
-  ).toBeVisible();
-  await expect(page).toHaveURL(/cursor=/);
-  await expect(page).toHaveURL(/prev=/);
-  await expect(page).toHaveURL(/sel=/);
-
-  // The session dies out of band; the reload routes through reauth with
-  // the task URL preserved.
+  // The session dies out of band. The next page load asks to sign in again.
   await context.clearCookies();
   await page.reload();
-  await page.waitForURL(/\/login\?.*expired=1/);
+  await relogin(page, user.username, user.password, /\/files\?/);
 
-  // Reauthenticate through the real form.
-  await page.context().setExtraHTTPHeaders({ "x-real-ip": nextAddress() });
-  await page.getByLabel("Username").fill(owner.username);
-  await page.getByLabel("Password").fill(owner.password);
-  await page.getByRole("button", { name: "Sign in" }).click();
-  await page.waitForURL(/\/files\?/);
-
-  // Complete restoration: same page (cursor), selection, and a working
-  // backward history.
-  await expect(
-    page.getByRole("heading", { name: new RegExp(selectedName) }),
-  ).toBeVisible();
-  const prev = page.getByRole("button", { name: "← prev" });
-  await expect(prev).toBeEnabled();
-  await prev.click();
-  await expect(page.getByRole("button", { name: "← prev" })).toBeDisabled();
-  await expect(page.getByRole("button", { name: "next →" })).toBeEnabled();
+  expect(page.url()).toBe(task.href);
+  await expect(viewer(page, "restore-a.txt")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(librarySearch(page)).toHaveValue("restore-");
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("Restore");
+  await expect(fileItem(page, "restore-b.txt")).toBeVisible();
+  await expect(fileItem(page, "elsewhere.txt")).toHaveCount(0);
 });
 
 test("expiry on Keys page 2 with a selected key restores page, history, and the confirm dialog", async ({
@@ -114,9 +96,9 @@ test("expiry on Keys page 2 with a selected key restores page, history, and the 
   await seedAggregateKeys(baseURL!);
   await signInContext(context, baseURL!, ADMIN.username, ADMIN.password);
   await page.goto("/keys");
-  await expect(page.getByRole("button", { name: "next →" })).toBeEnabled();
-  await page.getByRole("button", { name: "next →" }).click();
-  await expect(page.getByRole("button", { name: "← prev" })).toBeEnabled();
+  await expect(page.getByRole("button", { name: "Next" })).toBeEnabled();
+  await page.getByRole("button", { name: "Next" }).click();
+  await expect(page.getByRole("button", { name: "Previous" })).toBeEnabled();
 
   // Select a key on page 2: its revoke confirmation is the selection.
   await page
@@ -141,11 +123,13 @@ test("expiry on Keys page 2 with a selected key restores page, history, and the 
   ).toBeVisible();
   await resumed.getByRole("button", { name: "Cancel", exact: true }).click();
   // …on the same page, with working backward history.
-  const prev = resumed.getByRole("button", { name: "← prev" });
+  const prev = resumed.getByRole("button", { name: "Previous" });
   await expect(prev).toBeEnabled();
   await prev.click();
-  await expect(resumed.getByRole("button", { name: "← prev" })).toBeDisabled();
-  await expect(resumed.getByRole("button", { name: "next →" })).toBeEnabled();
+  await expect(
+    resumed.getByRole("button", { name: "Previous" }),
+  ).toBeDisabled();
+  await expect(resumed.getByRole("button", { name: "Next" })).toBeEnabled();
   await resumed.close();
 });
 
@@ -163,14 +147,16 @@ test("Keys admin scope and search restore after reauth", async ({
   );
   const ownKeyName = "admin-own-restore-key";
   await createApiKeyFor(baseURL!, admin.id, ownKeyName);
+  // Enough keys that the page offers a search at all.
+  await seedAggregateKeys(baseURL!);
   await signInContext(context, baseURL!, admin.username, admin.password);
   await page.goto("/keys");
   await page.getByRole("button", { name: "Mine", exact: true }).click();
+  await expect(page).toHaveURL(/scope=mine/);
   await page.getByLabel(/search key name/i).fill("admin-own-restore");
   await expect(
     page.getByRole("cell", { name: ownKeyName, exact: true }),
   ).toBeVisible();
-  await expect(page).toHaveURL(/scope=mine/);
   // Wait for the debounced query to reach the URL before the session dies,
   // otherwise the task state under test was never persisted.
   await expect(page).toHaveURL(/q=admin-own-restore/);
@@ -226,7 +212,7 @@ test("an interrupted show-once pending flow reconciles truthfully after reauth",
     name: "Pending key interrupted-key",
   });
   await expect(dialog).toBeVisible();
-  await expect(dialog.getByText("Secret unavailable.")).toBeVisible();
+  await expect(dialog).toContainText("Pending keys cannot sign in");
   // No show-once secret is re-displayed anywhere.
   await expect(resumed.locator(".secret-value")).toHaveCount(0);
   await dialog.getByRole("button", { name: "Cancel key" }).click();
@@ -236,136 +222,94 @@ test("an interrupted show-once pending flow reconciles truthfully after reauth",
   await resumed.close();
 });
 
-test("a stale restored cursor degrades to page 1 without loops or a dead screen", async ({
+test("an old Files link with page cursors in it opens the first files", async ({
   context,
   page,
   baseURL,
 }) => {
-  const owner = await ensureUser(baseURL!, "restore-stale-owner", "member");
-  const bearer = await createApiKeyFor(baseURL!, owner.id, "stale-key");
-  await uploadFile(baseURL!, bearer, "stale-solo.txt", "private");
-  await signInContext(context, baseURL!, owner.username, owner.password);
-
+  const { user } = await seedLibrary(baseURL!, "restore-stale-owner", [
+    { name: "stale-solo.txt" },
+  ]);
+  await signInContext(context, baseURL!, user.username, user.password);
   const requests: string[] = [];
   page.on("request", (request) => {
     if (request.url().includes("/api/files?")) requests.push(request.url());
   });
-  await page.goto("/files?cursor=not-a-real-cursor");
-  // Degrades to a working first page…
-  await expect(
-    page.getByRole("button", { name: /stale-solo\.txt/ }),
-  ).toBeVisible();
-  // …with a bounded number of retries (invalid, then clean), not a loop.
-  expect(requests.length).toBeLessThanOrEqual(3);
-  await expect(page).not.toHaveURL(/cursor=/);
+  await page.goto("/files?cursor=not-a-real-cursor&prev=~,also-not-real");
+  await expect(fileItem(page, "stale-solo.txt")).toBeVisible();
+  expect(requests.some((url) => url.includes("cursor="))).toBe(false);
+  expect(requests.length).toBeLessThanOrEqual(1);
+  // The next step in the library leaves them behind.
+  await fileItem(page, "stale-solo.txt").getByRole("link").click();
+  await expect(viewer(page, "stale-solo.txt")).toBeVisible();
+  await expect(page).not.toHaveURL(/cursor=|prev=/);
 });
 
-test("valid past-the-end Keys and Files cursors keep mobile recovery and restore page one", async ({
+test("a stale Keys cursor falls back to the first page without a loop", async ({
+  context,
+  page,
+  baseURL,
+}) => {
+  await seedAggregateKeys(baseURL!);
+  await signInContext(context, baseURL!, ADMIN.username, ADMIN.password);
+  const requests: string[] = [];
+  page.on("request", (request) => {
+    if (request.url().includes("/api/api-keys?")) requests.push(request.url());
+  });
+  await page.goto("/keys?cursor=not-a-real-cursor&prev=~");
+  await expect(page.getByRole("button", { name: "Next" })).toBeEnabled();
+  await expect(page.getByRole("button", { name: "Previous" })).toBeDisabled();
+  await expect(page).not.toHaveURL(/cursor=|prev=/);
+  expect(requests.length).toBeLessThanOrEqual(3);
+});
+
+test("a Keys page past the end says so on a phone and leads back to page one", async ({
   context,
   page,
   baseURL,
 }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await signInContext(context, baseURL!, ADMIN.username, ADMIN.password);
-
-  await page.route("**/api/api-keys?**", async (route) => {
-    const url = new URL(route.request().url());
-    await route.fulfill({
-      status: 200,
-      contentType: "application/json",
-      body: JSON.stringify(
-        url.searchParams.has("cursor")
-          ? {
-              api_keys: [],
-              next_cursor: null,
-              totals: { total: 14, active: 9, pending: 1 },
-            }
-          : {
-              api_keys: [
-                {
-                  id: "browser-key",
-                  user_id: "browser-owner",
-                  owner_username: "browser-owner",
-                  name: "restored-browser-key",
-                  prefix: "fsk_EXAMPLE",
-                  last_four: "0000",
-                  status: "active",
-                  pending_expires_at: null,
-                  created_at: "2026-08-04T00:00:00.000Z",
-                  last_used_at: null,
-                  expires_at: null,
-                  revoked_at: null,
-                },
-              ],
-              next_cursor: null,
-              totals: { total: 14, active: 9, pending: 1 },
-            },
-      ),
-    });
-  });
+  const totals = { total: 14, active: 9, pending: 1 };
+  await page.route("**/api/api-keys?**", (route) =>
+    route.fulfill({
+      json: new URL(route.request().url()).searchParams.has("cursor")
+        ? { api_keys: [], next_cursor: null, totals }
+        : {
+            api_keys: [
+              {
+                id: "browser-key",
+                user_id: "browser-owner",
+                owner_username: "browser-owner",
+                name: "restored-browser-key",
+                prefix: "fsk_EXAMPLE",
+                last_four: "0000",
+                status: "active",
+                pending_expires_at: null,
+                created_at: "2026-08-04T00:00:00.000Z",
+                last_used_at: null,
+                expires_at: null,
+                revoked_at: null,
+              },
+            ],
+            next_cursor: null,
+            totals,
+          },
+    }),
+  );
   await page.goto("/keys?cursor=valid-past-end");
   await expect(
-    page.getByText(/This page is empty — 14 keys total/),
+    page.getByText(/This page is empty\. 14 keys total/),
   ).toBeVisible();
   await expect(page.getByText("No API keys")).toHaveCount(0);
   await expect(page).toHaveURL(/cursor=valid-past-end/);
-  const keysRecovery = page.getByRole("button", { name: "Back to first page" });
-  await expect(keysRecovery).toBeVisible();
-  const keyBox = await keysRecovery.boundingBox();
-  expect(keyBox?.height).toBeGreaterThanOrEqual(44);
-  expect(keyBox?.width).toBeGreaterThanOrEqual(44);
-  await keysRecovery.click();
+  const recovery = page.getByRole("button", { name: "Back to first page" });
+  const box = (await recovery.boundingBox())!;
+  expect(box.height).toBeGreaterThanOrEqual(44);
+  expect(box.width).toBeGreaterThanOrEqual(44);
+  await recovery.click();
   await expect(page).not.toHaveURL(/cursor=/);
   await expect(
     page.getByRole("cell", { name: "restored-browser-key", exact: true }),
-  ).toBeVisible();
-  await page.unroute("**/api/api-keys?**");
-
-  await page.route("**/api/files?**", async (route) => {
-    const url = new URL(route.request().url());
-    await route.fulfill({
-      status: 200,
-      contentType: "application/json",
-      body: JSON.stringify(
-        url.searchParams.has("cursor")
-          ? { items: [], next_cursor: null }
-          : {
-              items: [
-                {
-                  id: "browser-file",
-                  name: "restored-browser-file.txt",
-                  size: 12,
-                  mime_type: "text/plain",
-                  sha256: "ab".repeat(32),
-                  visibility: "private",
-                  owner_id: "browser-owner",
-                  tags: [],
-                  preview_url: `${baseURL}/browser-file`,
-                  raw_url: `${baseURL}/raw/browser-file`,
-                  archive: null,
-                  created_at: "2026-08-04T00:00:00.000Z",
-                  updated_at: "2026-08-04T00:00:00.000Z",
-                },
-              ],
-              next_cursor: null,
-            },
-      ),
-    });
-  });
-  await page.goto("/files?cursor=valid-past-end");
-  await expect(page.getByText("This page is empty.")).toBeVisible();
-  await expect(page.getByText("No files")).toHaveCount(0);
-  await expect(page).toHaveURL(/cursor=valid-past-end/);
-  const filesRecovery = page.getByRole("button", {
-    name: "Back to first page",
-  });
-  await expect(filesRecovery).toBeVisible();
-  const fileBox = await filesRecovery.boundingBox();
-  expect(fileBox?.height).toBeGreaterThanOrEqual(44);
-  expect(fileBox?.width).toBeGreaterThanOrEqual(44);
-  await filesRecovery.click();
-  await expect(page).not.toHaveURL(/cursor=/);
-  await expect(
-    page.getByRole("button", { name: /restored-browser-file\.txt/ }),
   ).toBeVisible();
 });

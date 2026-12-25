@@ -45,6 +45,30 @@ export interface FileMetadata {
   archive: "tar.gz" | null;
   created_at: string;
   updated_at: string;
+  /** Size of the largest stored copy. Null when there is none (yet). */
+  stored_image?: { width: number; height: number } | null;
+  /** Pixel size of the original image. Only on a single file's record. */
+  dimensions?: { width: number; height: number } | null;
+}
+
+export interface TagSummary {
+  name: string;
+  count: number;
+  bytes: number;
+  last_uploaded_at: string;
+}
+
+export interface LibrarySummary {
+  count: number;
+  bytes: number;
+  untagged: Omit<TagSummary, "name"> | null;
+  /** Most recently used first. */
+  tags: TagSummary[];
+}
+
+export interface FilePage {
+  items: FileMetadata[];
+  next_cursor: string | null;
 }
 
 export interface MeResponse {

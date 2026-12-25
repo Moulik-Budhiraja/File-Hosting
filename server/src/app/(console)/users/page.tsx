@@ -1,14 +1,12 @@
-"use client";
+import { loadConsole } from "@/server/console/load";
+import { Console } from "@/ui/Console";
 
-import { AdminGate, ConsolePage } from "@/ui/ConsoleShell";
-import { UsersDirectory } from "@/ui/UsersDirectory";
+export const dynamic = "force-dynamic";
 
-export default function UsersPage() {
-  return (
-    <ConsolePage active="users" title="Users">
-      <AdminGate>
-        <UsersDirectory />
-      </AdminGate>
-    </ConsolePage>
-  );
+export default async function Page({
+  searchParams,
+}: {
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
+}) {
+  return <Console data={await loadConsole("users", await searchParams)} />;
 }

@@ -9,17 +9,20 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, expect, test, vi } from "vitest";
 
 import { AuthProvider } from "@/lib/auth-context";
-import { formatMobileLastActive, UsersDirectory } from "./UsersDirectory";
+import { ResponseCache, ResponseCacheContext } from "@/lib/response-cache";
+import { UsersDirectory } from "./UsersDirectory";
 
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
+  // Filters and the open person live in the URL; isolate tests.
+  window.history.replaceState(null, "", "/");
 });
 
 const admin = {
   id: "u-admin",
   username: "ops-admin",
-  role: "admin",
+  role: "admin" as const,
   active: true,
   created_at: "2025-11-02T09:00:00.000Z",
   updated_at: "2026-07-01T09:00:00.000Z",
@@ -116,6 +119,12 @@ function routes(
   };
 }
 
+/** Opens the panel beside the list for one person. */
+async function openPerson(username: string) {
+  await userEvent.click(await screen.findByRole("button", { name: username }));
+  return screen.findByRole("complementary", { name: username });
+}
+
 function renderDirectory() {
   return render(
     <AuthProvider onUnauthenticated={vi.fn()}>
@@ -124,63 +133,102 @@ function renderDirectory() {
   );
 }
 
-test("directory lists accounts with explicit words, counts, and a you marker", async () => {
+test("the list says role, status and counts in words", async () => {
   vi.stubGlobal("fetch", vi.fn(routes()));
   renderDirectory();
+  const adminRow = (
+    await screen.findByRole("button", { name: "ops-admin" })
+  ).closest("tr")!;
   expect(
-    await screen.findByRole("button", { name: /ops-admin ?· you/ }),
-  ).toBeTruthy();
-  expect(screen.getByText("3 accounts · 2 active · 1 admin")).toBeTruthy();
-  expect(screen.getByRole("columnheader", { name: "Files" })).toBeTruthy();
-  expect(screen.getByRole("columnheader", { name: "Keys" })).toBeTruthy();
-  expect(
-    screen.getByRole("columnheader", { name: "Last active" }),
-  ).toBeTruthy();
-  expect(
-    screen
-      .getByRole("columnheader", { name: "Created" })
-      .classList.contains("col-desktop"),
-  ).toBe(true);
+    screen.getAllByRole("columnheader").map((header) => header.textContent),
+  ).toEqual(["Name", "Role", "Files", "Keys", "Last active"]);
+  expect(within(adminRow).getByRole("cell", { name: "Admin" })).toBeTruthy();
+  expect(within(adminRow).getByRole("cell", { name: "38" })).toBeTruthy();
   const disabledRow = screen
     .getByRole("button", { name: "intern-2025" })
     .closest("tr")!;
-  expect(within(disabledRow).getByText("disabled")).toBeTruthy();
-  expect(
-    within(disabledRow).getByRole("button", { name: /Enable/ }),
-  ).toBeTruthy();
-  // The last active admin row is marked protected instead of disable-able.
-  const adminRow = screen
-    .getByRole("button", { name: /ops-admin ?· you/ })
-    .closest("tr")!;
-  expect(within(adminRow).getByText("protected")).toBeTruthy();
+  expect(within(disabledRow).getByText("Member, disabled")).toBeTruthy();
+  expect(within(disabledRow).getByText("Never")).toBeTruthy();
 });
 
-test("desktop detail protects the last admin while keeping role change available", async () => {
+test("remembered people show at once, without asking again", async () => {
+  const fetchMock = vi.fn(routes());
+  vi.stubGlobal("fetch", fetchMock);
+  const cache = new ResponseCache(
+    { "/api/users": { users: [admin, member] } },
+    Date.now(),
+  );
+  render(
+    <AuthProvider
+      onUnauthenticated={vi.fn()}
+      initial={{ user: admin, role: "admin", legacy_service_credential: false }}
+    >
+      <ResponseCacheContext.Provider value={cache}>
+        <UsersDirectory />
+      </ResponseCacheContext.Provider>
+    </AuthProvider>,
+  );
+  // No waiting: the rows are in the very first render.
+  expect(screen.getByRole("button", { name: "sam-ops" })).toBeTruthy();
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  expect(fetchMock).not.toHaveBeenCalled();
+});
+
+test("selecting a person opens a panel beside the list, and Escape closes it", async () => {
   vi.stubGlobal("fetch", vi.fn(routes()));
   renderDirectory();
-  await userEvent.click(
-    await screen.findByRole("button", { name: /ops-admin ?· you/ }),
+  const panel = await openPerson("sam-ops");
+  // Not a dialog: the list stays usable.
+  expect(screen.queryByRole("dialog")).toBeNull();
+  const open = screen.getByRole("button", { name: "sam-ops" });
+  expect(open.getAttribute("aria-expanded")).toBe("true");
+  expect(window.location.search).toBe("?sel=u-sam");
+  expect(within(panel).getByText("1 device")).toBeTruthy();
+  expect(
+    within(panel).getByRole("button", { name: "Disable account" }),
+  ).toBeTruthy();
+
+  const other = await openPerson("intern-2025");
+  expect(screen.queryByRole("complementary", { name: "sam-ops" })).toBeNull();
+  expect(
+    within(other).getByRole("button", { name: "Enable account" }),
+  ).toBeTruthy();
+
+  within(other).getByRole("button", { name: "Reset password" }).focus();
+  await userEvent.keyboard("{Escape}");
+  expect(screen.queryByRole("complementary")).toBeNull();
+  expect(window.location.search).toBe("");
+  expect(document.activeElement).toBe(
+    screen.getByRole("button", { name: "intern-2025" }),
   );
-
-  const actions = await screen.findByRole("region", { name: "Admin actions" });
-  expect(
-    within(actions).getByText("last admin · protected — cannot disable"),
-  ).toBeTruthy();
-  expect(
-    within(actions).queryByRole("button", { name: /Disable account/ }),
-  ).toBeNull();
-  expect(
-    within(actions).getByRole("button", { name: "Change role…" }),
-  ).toBeTruthy();
-
-  await userEvent.click(screen.getByRole("button", { name: "sam-ops" }));
-  const memberActions = screen.getByRole("region", { name: "Admin actions" });
-  expect(
-    within(memberActions).getByRole("button", { name: "Disable account…" }),
-  ).toBeTruthy();
 });
 
-test("loading and error states never fabricate account statistics", async () => {
+test("the last active admin can be neither disabled nor demoted", async () => {
+  const record: Recorded[] = [];
+  vi.stubGlobal("fetch", vi.fn(routes({ record })));
+  renderDirectory();
+  const panel = await openPerson("ops-admin");
+  await userEvent.click(
+    within(panel).getByRole("button", { name: "Disable account" }),
+  );
+  const refused = await screen.findByRole("dialog", {
+    name: "Can't disable ops-admin",
+  });
+  expect(
+    within(refused).getByText(
+      "ops-admin is the last active admin. Promote another admin first.",
+    ),
+  ).toBeTruthy();
+  await userEvent.click(within(refused).getByRole("button", { name: "OK" }));
+
+  await userEvent.click(within(panel).getByRole("button", { name: "Member" }));
+  expect(
+    await screen.findByRole("dialog", { name: "Can't demote ops-admin" }),
+  ).toBeTruthy();
+  expect(record.some((entry) => entry.method === "PATCH")).toBe(false);
+});
+
+test("loading and error states never show an empty list as if it were the answer", async () => {
   let releaseUsers!: (response: Response) => void;
   const pendingUsers = new Promise<Response>((resolve) => {
     releaseUsers = resolve;
@@ -192,38 +240,76 @@ test("loading and error states never fabricate account statistics", async () => 
   renderDirectory();
 
   expect(await screen.findByText("Loading…")).toBeTruthy();
-  expect(screen.queryByText(/accounts ·/i)).toBeNull();
+  expect(screen.queryByRole("table")).toBeNull();
 
   releaseUsers(
     json(500, { error: { code: "internal_error", message: "boom" } }),
   );
   expect(await screen.findByText("Couldn't load users")).toBeTruthy();
-  expect(screen.queryByText(/accounts ·/i)).toBeNull();
+  expect(screen.queryByRole("table")).toBeNull();
 });
 
-test("the empty directory row spans all eight table columns", async () => {
-  vi.stubGlobal(
-    "fetch",
-    vi.fn(routes({ users: () => json(200, { users: [] }) })),
-  );
-  renderDirectory();
-
-  const empty = await screen.findByText("No accounts match.");
-  const cell = empty.closest("td");
-  expect(cell?.getAttribute("colspan")).toBe("8");
-  expect(screen.getAllByRole("columnheader")).toHaveLength(8);
-});
-
-test("search and role filters narrow the table client-side", async () => {
+test("a filter that matches nobody can be cleared", async () => {
+  window.history.replaceState(null, "", "/users?scope=disabled&q=zzz");
   vi.stubGlobal("fetch", vi.fn(routes()));
   renderDirectory();
-  await screen.findByRole("button", { name: /ops-admin ?· you/ });
-  await userEvent.click(screen.getByRole("button", { name: "Member" }));
-  expect(screen.queryByRole("cell", { name: /ops-admin ?· you/ })).toBeNull();
-  expect(screen.getByRole("button", { name: "sam-ops" })).toBeTruthy();
-  await userEvent.type(screen.getByLabelText("Search username"), "intern");
-  expect(screen.queryByRole("cell", { name: "sam-ops" })).toBeNull();
+  await screen.findByText("No accounts match.");
+  await userEvent.click(screen.getByRole("button", { name: "Clear filters" }));
+  expect(await screen.findByRole("button", { name: "ops-admin" })).toBeTruthy();
+  expect(window.location.search).toBe("");
+});
+
+test("the filters live in the URL and narrow the list", async () => {
+  vi.stubGlobal("fetch", vi.fn(routes()));
+  renderDirectory();
+  await screen.findByRole("button", { name: "ops-admin" });
+  // Three people need no search box.
+  expect(screen.queryByRole("searchbox")).toBeNull();
+
+  await userEvent.click(screen.getByRole("button", { name: "Admins" }));
+  expect(window.location.search).toBe("?scope=admins");
+  expect(screen.queryByRole("button", { name: "sam-ops" })).toBeNull();
+  await userEvent.click(screen.getByRole("button", { name: "Disabled" }));
+  expect(window.location.search).toBe("?scope=disabled");
+  expect(screen.queryByRole("button", { name: "ops-admin" })).toBeNull();
   expect(screen.getByRole("button", { name: "intern-2025" })).toBeTruthy();
+  // Everyone is the default, so it is not written.
+  await userEvent.click(screen.getByRole("button", { name: "Everyone" }));
+  expect(window.location.search).toBe("");
+});
+
+test("filters, search and the open person come back from the URL", async () => {
+  window.history.replaceState(
+    null,
+    "",
+    "/users?scope=members&q=person&sel=u-3",
+  );
+  const crowd = Array.from({ length: 12 }, (_, index) => ({
+    ...member,
+    id: `u-${index}`,
+    username: `person-${index}`,
+  }));
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(routes({ users: () => json(200, { users: [admin, ...crowd] }) })),
+  );
+  renderDirectory();
+  expect(
+    await screen.findByRole("complementary", { name: "person-3" }),
+  ).toBeTruthy();
+  expect(
+    screen
+      .getByRole("button", { name: "Members" })
+      .getAttribute("aria-pressed"),
+  ).toBe("true");
+  const search = screen.getByLabelText("Search username") as HTMLInputElement;
+  expect(search.value).toBe("person");
+  expect(screen.queryByRole("button", { name: "ops-admin" })).toBeNull();
+
+  await userEvent.type(search, "-11");
+  expect(screen.queryByRole("button", { name: "person-1" })).toBeNull();
+  expect(screen.getByRole("button", { name: "person-11" })).toBeTruthy();
+  await waitFor(() => expect(window.location.search).toContain("q=person-11"));
 });
 
 test("creating a user generates a temporary password shown exactly once", async () => {
@@ -232,14 +318,14 @@ test("creating a user generates a temporary password shown exactly once", async 
   const writeText = vi.fn(async () => {});
   vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
   renderDirectory();
-  await screen.findByRole("button", { name: /ops-admin ?· you/ });
+  await screen.findByRole("button", { name: "ops-admin" });
 
-  await userEvent.click(screen.getByRole("button", { name: "New user" }));
+  await userEvent.click(screen.getByRole("button", { name: "Add person" }));
   await userEvent.type(screen.getByLabelText("Username"), "nadia.r");
-  await userEvent.click(screen.getByRole("button", { name: "Create user" }));
+  await userEvent.click(screen.getByRole("button", { name: "Add person" }));
 
   expect(
-    await screen.findByRole("dialog", { name: /User created — nadia\.r/ }),
+    await screen.findByRole("dialog", { name: "Password for nadia.r" }),
   ).toBeTruthy();
   const posted = record.find(
     (entry) => entry.method === "POST" && entry.url === "/api/users",
@@ -299,16 +385,16 @@ test("a request conflict reloads the directory and safely starts a new user atte
     ),
   );
   renderDirectory();
-  await screen.findByRole("button", { name: /ops-admin ?· you/ });
-  await userEvent.click(screen.getByRole("button", { name: "New user" }));
+  await screen.findByRole("button", { name: "ops-admin" });
+  await userEvent.click(screen.getByRole("button", { name: "Add person" }));
   const input = screen.getByLabelText("Username") as HTMLInputElement;
   await userEvent.type(input, "alice-new");
-  await userEvent.click(screen.getByRole("button", { name: "Create user" }));
+  await userEvent.click(screen.getByRole("button", { name: "Add person" }));
   await screen.findByText(/may or may not have been created/i);
 
-  await userEvent.click(screen.getByRole("button", { name: "Create user" }));
+  await userEvent.click(screen.getByRole("button", { name: "Add person" }));
   const conflict = await screen.findByText(
-    "Another user was created. Directory reloaded — start again.",
+    "Another user was created. Directory reloaded. Start again.",
   );
   expect(conflict.textContent).not.toMatch(/request[_ ]?id|protocol/iu);
   expect(input.getAttribute("aria-describedby")).toContain(conflict.id);
@@ -316,8 +402,8 @@ test("a request conflict reloads the directory and safely starts a new user atte
   await waitFor(() => expect(directoryLoads).toBe(2));
 
   await userEvent.type(input, "-2");
-  await userEvent.click(screen.getByRole("button", { name: "Create user" }));
-  await screen.findByRole("dialog", { name: /User created — alice-new-2/ });
+  await userEvent.click(screen.getByRole("button", { name: "Add person" }));
+  await screen.findByRole("dialog", { name: "Password for alice-new-2" });
   const sent = record.filter((entry) => entry.method === "POST");
   expect(sent).toHaveLength(4);
   expect((sent[2]!.body as { request_id: string }).request_id).toBe(
@@ -344,10 +430,10 @@ test("a taken username surfaces the server conflict inline", async () => {
     ),
   );
   renderDirectory();
-  await screen.findByRole("button", { name: /ops-admin ?· you/ });
-  await userEvent.click(screen.getByRole("button", { name: "New user" }));
+  await screen.findByRole("button", { name: "ops-admin" });
+  await userEvent.click(screen.getByRole("button", { name: "Add person" }));
   await userEvent.type(screen.getByLabelText("Username"), "sam-ops");
-  await userEvent.click(screen.getByRole("button", { name: "Create user" }));
+  await userEvent.click(screen.getByRole("button", { name: "Add person" }));
   expect(
     await screen.findByText("That username is already taken."),
   ).toBeTruthy();
@@ -369,11 +455,11 @@ test("username errors are programmatically associated with the field and refocus
     ),
   );
   renderDirectory();
-  await screen.findByRole("button", { name: /ops-admin ?· you/ });
-  await userEvent.click(screen.getByRole("button", { name: "New user" }));
+  await screen.findByRole("button", { name: "ops-admin" });
+  await userEvent.click(screen.getByRole("button", { name: "Add person" }));
   const input = screen.getByLabelText("Username") as HTMLInputElement;
   await userEvent.type(input, "sam-ops");
-  await userEvent.click(screen.getByRole("button", { name: "Create user" }));
+  await userEvent.click(screen.getByRole("button", { name: "Add person" }));
   const error = await screen.findByText("That username is already taken.");
   // Screen readers must find the error from the field itself, and focus
   // must return to the field owning the conflict.
@@ -390,11 +476,11 @@ test("disabling a user states the consequences and patches active=false", async 
   const record: Recorded[] = [];
   vi.stubGlobal("fetch", vi.fn(routes({ record })));
   renderDirectory();
-  await screen.findByRole("button", { name: /ops-admin ?· you/ });
+  await screen.findByRole("button", { name: "ops-admin" });
 
-  const samRow = screen.getByRole("button", { name: "sam-ops" }).closest("tr")!;
+  const panel = await openPerson("sam-ops");
   await userEvent.click(
-    within(samRow).getByRole("button", { name: /Disable/ }),
+    within(panel).getByRole("button", { name: "Disable account" }),
   );
   const dialog = await screen.findByRole("dialog", {
     name: "Disable sam-ops?",
@@ -420,55 +506,16 @@ test("disabling a user states the consequences and patches active=false", async 
   expect(screen.getByText("Account disabled.")).toBeTruthy();
 });
 
-test("the last-active-admin conflict is explained with a way forward", async () => {
-  vi.stubGlobal(
-    "fetch",
-    vi.fn(
-      routes({
-        users: () => json(200, { users: [admin, member] }),
-        patch: () =>
-          json(409, {
-            error: {
-              code: "last_active_admin",
-              message: "The last active admin cannot be disabled or demoted",
-            },
-          }),
-      }),
-    ),
-  );
-  renderDirectory();
-  await screen.findByRole("button", { name: /ops-admin ?· you/ });
-  // Open the admin's own detail to attempt a role change on the last admin.
-  await userEvent.click(
-    screen.getByRole("button", { name: /ops-admin ?· you/ }),
-  );
-  const detail = await screen.findByRole("region", { name: "Admin actions" });
-  await userEvent.click(
-    within(detail).getByRole("button", { name: /Change role/ }),
-  );
-  const confirm = await screen.findByRole("dialog", {
-    name: /Make ops-admin a member\?/,
-  });
-  await userEvent.click(
-    within(confirm).getByRole("button", { name: "Change role" }),
-  );
-  const conflict = await screen.findByRole("dialog", {
-    name: /Can't demote ops-admin/,
-  });
-  expect(within(conflict).getByText("409")).toBeTruthy();
-  expect(
-    within(conflict).getByText("Promote another admin first."),
-  ).toBeTruthy();
-});
-
 test("resetting a password confirms, patches, and shows the new secret once", async () => {
   const record: Recorded[] = [];
   vi.stubGlobal("fetch", vi.fn(routes({ record })));
   renderDirectory();
-  await screen.findByRole("button", { name: /ops-admin ?· you/ });
+  await screen.findByRole("button", { name: "ops-admin" });
 
-  const samRow = screen.getByRole("button", { name: "sam-ops" }).closest("tr")!;
-  await userEvent.click(within(samRow).getByRole("button", { name: /Reset/ }));
+  const panel = await openPerson("sam-ops");
+  await userEvent.click(
+    within(panel).getByRole("button", { name: "Reset password" }),
+  );
   const confirm = await screen.findByRole("dialog", {
     name: "Reset password for sam-ops?",
   });
@@ -482,7 +529,7 @@ test("resetting a password confirms, patches, and shows the new secret once", as
   );
 
   const shown = await screen.findByRole("dialog", {
-    name: /Password reset — sam-ops/,
+    name: "Password for sam-ops",
   });
   const patched = record.find((entry) => entry.method === "PATCH")!;
   const sentPassword = (patched.body as { password: string }).password;
@@ -521,15 +568,15 @@ test("a lost create response reconciles via the request id and shows the retaine
     ),
   );
   renderDirectory();
-  await screen.findByRole("button", { name: /ops-admin ?· you/ });
-  await userEvent.click(screen.getByRole("button", { name: "New user" }));
+  await screen.findByRole("button", { name: "ops-admin" });
+  await userEvent.click(screen.getByRole("button", { name: "Add person" }));
   await userEvent.type(screen.getByLabelText("Username"), "nadia.r");
-  await userEvent.click(screen.getByRole("button", { name: "Create user" }));
+  await userEvent.click(screen.getByRole("button", { name: "Add person" }));
 
   // The retry reconciled: the show-once dialog appears with the SAME
   // candidate password the client retained.
   expect(
-    await screen.findByRole("dialog", { name: /User created — nadia\.r/ }),
+    await screen.findByRole("dialog", { name: "Password for nadia.r" }),
   ).toBeTruthy();
   const sent = record.filter(
     (entry) => entry.method === "POST" && entry.url === "/api/users",
@@ -557,10 +604,10 @@ test("an unreachable create reports an ambiguous outcome and reuses the request 
     ),
   );
   renderDirectory();
-  await screen.findByRole("button", { name: /ops-admin ?· you/ });
-  await userEvent.click(screen.getByRole("button", { name: "New user" }));
+  await screen.findByRole("button", { name: "ops-admin" });
+  await userEvent.click(screen.getByRole("button", { name: "Add person" }));
   await userEvent.type(screen.getByLabelText("Username"), "nadia.r");
-  await userEvent.click(screen.getByRole("button", { name: "Create user" }));
+  await userEvent.click(screen.getByRole("button", { name: "Add person" }));
 
   // Truthful ambiguity — never an absolute "nothing was changed" claim.
   expect(
@@ -570,7 +617,7 @@ test("an unreachable create reports an ambiguous outcome and reuses the request 
 
   // A manual retry reuses the same request id and candidate password so
   // reconciliation stays possible.
-  await userEvent.click(screen.getByRole("button", { name: "Create user" }));
+  await userEvent.click(screen.getByRole("button", { name: "Add person" }));
   await screen.findAllByText(/may or may not have been created/i);
   const sent = record.filter((entry) => entry.method === "POST");
   expect(sent.length).toBe(4);
@@ -606,13 +653,15 @@ test("a lost reset response reconciles idempotently and shows the original candi
     ),
   );
   renderDirectory();
-  await screen.findByRole("button", { name: /ops-admin ?· you/ });
-  const samRow = screen.getByRole("button", { name: "sam-ops" }).closest("tr")!;
-  await userEvent.click(within(samRow).getByRole("button", { name: /Reset/ }));
+  await screen.findByRole("button", { name: "ops-admin" });
+  const panel = await openPerson("sam-ops");
+  await userEvent.click(
+    within(panel).getByRole("button", { name: "Reset password" }),
+  );
   await userEvent.click(screen.getByRole("button", { name: "Reset password" }));
 
   const shown = await screen.findByRole("dialog", {
-    name: /Password reset — sam-ops/,
+    name: "Password for sam-ops",
   });
   const sent = record.filter((entry) => entry.method === "PATCH");
   expect(sent.length).toBe(2);
@@ -638,9 +687,11 @@ test("an unreachable reset reports an ambiguous outcome and keeps the retry idem
     ),
   );
   renderDirectory();
-  await screen.findByRole("button", { name: /ops-admin ?· you/ });
-  const samRow = screen.getByRole("button", { name: "sam-ops" }).closest("tr")!;
-  await userEvent.click(within(samRow).getByRole("button", { name: /Reset/ }));
+  await screen.findByRole("button", { name: "ops-admin" });
+  const panel = await openPerson("sam-ops");
+  await userEvent.click(
+    within(panel).getByRole("button", { name: "Reset password" }),
+  );
   await userEvent.click(screen.getByRole("button", { name: "Reset password" }));
 
   expect(
@@ -689,10 +740,10 @@ test("a committed disable whose response is lost reconciles against the authorit
     ),
   );
   renderDirectory();
-  await screen.findByRole("button", { name: /ops-admin ?· you/ });
-  const samRow = screen.getByRole("button", { name: "sam-ops" }).closest("tr")!;
+  await screen.findByRole("button", { name: "ops-admin" });
+  const panel = await openPerson("sam-ops");
   await userEvent.click(
-    within(samRow).getByRole("button", { name: /Disable/ }),
+    within(panel).getByRole("button", { name: "Disable account" }),
   );
   await userEvent.click(
     screen.getByRole("button", { name: "Disable account" }),
@@ -718,10 +769,10 @@ test("an unverifiable status change says the outcome is unknown and offers retry
     ),
   );
   renderDirectory();
-  await screen.findByRole("button", { name: /ops-admin ?· you/ });
-  const samRow = screen.getByRole("button", { name: "sam-ops" }).closest("tr")!;
+  await screen.findByRole("button", { name: "ops-admin" });
+  const panel = await openPerson("sam-ops");
   await userEvent.click(
-    within(samRow).getByRole("button", { name: /Disable/ }),
+    within(panel).getByRole("button", { name: "Disable account" }),
   );
   await userEvent.click(
     screen.getByRole("button", { name: "Disable account" }),
@@ -775,9 +826,9 @@ test("a busy disable dialog cannot be dismissed while the PATCH is in flight", a
   );
   renderDirectory();
   await screen.findByRole("button", { name: "sam-ops" });
-  const samRow = screen.getByRole("button", { name: "sam-ops" }).closest("tr")!;
+  const panel = await openPerson("sam-ops");
   await userEvent.click(
-    within(samRow).getByRole("button", { name: /Disable/ }),
+    within(panel).getByRole("button", { name: "Disable account" }),
   );
   await userEvent.click(
     screen.getByRole("button", { name: "Disable account" }),
@@ -832,8 +883,10 @@ test("a stale users response never overwrites a newer reload", async () => {
   releaseFirst(json(200, { users: [admin, member, disabled] }));
   await screen.findByRole("button", { name: "sam-ops" });
   // Reload happens after a confirmed mutation; simulate a fresh race:
-  const row = screen.getByRole("button", { name: "sam-ops" }).closest("tr")!;
-  await userEvent.click(within(row).getByRole("button", { name: /Disable/ }));
+  const panel = await openPerson("sam-ops");
+  await userEvent.click(
+    within(panel).getByRole("button", { name: "Disable account" }),
+  );
   await userEvent.click(
     screen.getByRole("button", { name: "Disable account" }),
   );
@@ -841,11 +894,14 @@ test("a stale users response never overwrites a newer reload", async () => {
   expect(screen.queryByText("intern-2025")).toBeNull();
 });
 
-test("the last-admin conflict offers a View members escape hatch", async () => {
+test("a last-admin refusal from the server explains itself and leads to the members", async () => {
+  // This list is behind: it still shows a second active admin.
+  const other = { ...admin, id: "u-other", username: "other-admin" };
   vi.stubGlobal(
     "fetch",
     vi.fn(
       routes({
+        users: () => json(200, { users: [admin, other, member] }),
         patch: () =>
           json(409, {
             error: {
@@ -857,15 +913,20 @@ test("the last-admin conflict offers a View members escape hatch", async () => {
     ),
   );
   renderDirectory();
-  await screen.findByRole("button", { name: /ops-admin ?· you/ });
-  // Open the admin detail and attempt a demotion that the server refuses.
+  const panel = await openPerson("ops-admin");
+  await userEvent.click(within(panel).getByRole("button", { name: "Member" }));
+  const confirm = await screen.findByRole("dialog", {
+    name: "Make ops-admin a member?",
+  });
   await userEvent.click(
-    screen.getByRole("button", { name: /ops-admin ?· you/ }),
+    within(confirm).getByRole("button", { name: "Change role" }),
   );
-  await userEvent.click(screen.getByRole("button", { name: "Change role…" }));
-  await userEvent.click(screen.getByRole("button", { name: "Change role" }));
-  const conflict = await screen.findByRole("dialog", { name: /can't demote/i });
-  expect(conflict).toBeTruthy();
+  const conflict = await screen.findByRole("dialog", {
+    name: "Can't demote ops-admin",
+  });
+  expect(
+    within(conflict).getByText(/Promote another admin first/),
+  ).toBeTruthy();
 
   await userEvent.click(
     within(conflict).getByRole("button", { name: "View members" }),
@@ -874,65 +935,75 @@ test("the last-admin conflict offers a View members escape hatch", async () => {
   // admin can promote someone.
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   expect(
-    screen.getByRole("button", { name: "Member" }).getAttribute("aria-pressed"),
+    screen
+      .getByRole("button", { name: "Members" })
+      .getAttribute("aria-pressed"),
   ).toBe("true");
+  expect(window.location.search).toBe("?scope=members");
 });
 
-test("mobile rows expose an actions sheet with the same confirmed actions", async () => {
+test("changing a role is confirmed, and shows at once", async () => {
+  let reloads = 0;
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(
+      routes({
+        users: () => {
+          reloads += 1;
+          return reloads === 1
+            ? json(200, { users: [admin, member] })
+            : (new Promise<Response>(() => {}) as unknown as Response);
+        },
+      }),
+    ),
+  );
+  renderDirectory();
+  const panel = await openPerson("sam-ops");
+  await userEvent.click(within(panel).getByRole("button", { name: "Admin" }));
+  const confirm = await screen.findByRole("dialog", {
+    name: "Make sam-ops an admin?",
+  });
+  await userEvent.click(
+    within(confirm).getByRole("button", { name: "Change role" }),
+  );
+  expect(await screen.findByText("Role changed.")).toBeTruthy();
+  // The refresh behind it has not answered, and nothing went blank.
+  const row = screen.getByRole("button", { name: "sam-ops" }).closest("tr")!;
+  expect(within(row).getByRole("cell", { name: "Admin" })).toBeTruthy();
+});
+
+test("on a phone a person opens in a sheet with the same confirmed actions", async () => {
+  vi.stubGlobal("matchMedia", () => ({
+    matches: true,
+    addEventListener: () => {},
+    removeEventListener: () => {},
+  }));
   vi.stubGlobal("fetch", vi.fn(routes()));
   renderDirectory();
-  await screen.findByRole("button", { name: "sam-ops" });
-  const samRow = screen.getByRole("button", { name: "sam-ops" }).closest("tr")!;
-
-  await userEvent.click(
-    within(samRow).getByRole("button", { name: /actions for sam-ops/i }),
-  );
+  await userEvent.click(await screen.findByRole("button", { name: "sam-ops" }));
   const sheet = await screen.findByRole("dialog", { name: "sam-ops" });
+  expect(screen.queryByRole("complementary")).toBeNull();
+  expect(within(sheet).getByRole("button", { name: "Admin" })).toBeTruthy();
   expect(
-    within(sheet).getByRole("button", { name: /change role to admin/i }),
-  ).toBeTruthy();
-  expect(
-    within(sheet).getByRole("button", { name: /reset password/i }),
+    within(sheet).getByRole("button", { name: "Reset password" }),
   ).toBeTruthy();
 
   // Destructive action still routes through the explicit confirmation.
   await userEvent.click(
-    within(sheet).getByRole("button", { name: /disable account/i }),
+    within(sheet).getByRole("button", { name: "Disable account" }),
   );
-  expect(
-    await screen.findByRole("dialog", { name: "Disable sam-ops?" }),
-  ).toBeTruthy();
-});
-
-test("mobile activity formatting matches approved today, yesterday, and date semantics", () => {
-  const now = new Date("2026-08-04T12:00:00");
-  expect(formatMobileLastActive("2026-08-04T09:41:00", now)).toBe("09:41");
-  expect(formatMobileLastActive("2026-08-03T17:00:00", now)).toBe("yesterday");
-  expect(formatMobileLastActive("2026-06-20T17:00:00", now)).toBe("Jun 20");
-  expect(formatMobileLastActive(null, now)).toBe("never");
-});
-
-test("mobile rows retain last-active and last-admin protection semantics", async () => {
-  vi.stubGlobal("fetch", vi.fn(routes()));
-  renderDirectory();
-  const adminRow = (
-    await screen.findByRole("button", { name: /ops-admin ?· you/ })
-  ).closest("tr")!;
-  expect(adminRow.textContent).toContain("admin · active · last admin ·");
-  expect(adminRow.textContent).toContain("protected");
-  expect(adminRow.textContent).not.toContain("38 files");
-  expect(
-    within(adminRow).queryByRole("button", { name: /actions for ops-admin/i }),
-  ).toBeNull();
-
-  const memberRow = screen
-    .getByRole("button", { name: "sam-ops" })
-    .closest("tr")!;
-  expect(memberRow.textContent).toContain("member · active ·");
-  expect(memberRow.textContent).not.toContain("14 files");
-  expect(
-    within(memberRow).getByRole("button", { name: /actions for sam-ops/i }),
-  ).toBeTruthy();
+  const confirm = await screen.findByRole("dialog", {
+    name: "Disable sam-ops?",
+  });
+  await userEvent.click(
+    within(confirm).getByRole("button", { name: "Disable account" }),
+  );
+  // Both close, so the row and the notice are in view again.
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(screen.getByText("Account disabled.")).toBeTruthy();
+  expect(document.activeElement).toBe(
+    screen.getByRole("button", { name: "sam-ops" }),
+  );
 });
 
 test("new user fails definitively without a browser CSPRNG and never sends a request", async () => {
@@ -940,10 +1011,10 @@ test("new user fails definitively without a browser CSPRNG and never sends a req
   vi.stubGlobal("crypto", {});
   vi.stubGlobal("fetch", vi.fn(routes({ record })));
   renderDirectory();
-  await screen.findByRole("button", { name: /ops-admin ?· you/ });
-  await userEvent.click(screen.getByRole("button", { name: "New user" }));
+  await screen.findByRole("button", { name: "ops-admin" });
+  await userEvent.click(screen.getByRole("button", { name: "Add person" }));
   await userEvent.type(screen.getByLabelText("Username"), "no-csprng-user");
-  await userEvent.click(screen.getByRole("button", { name: "Create user" }));
+  await userEvent.click(screen.getByRole("button", { name: "Add person" }));
 
   expect(
     await screen.findByText(
@@ -952,7 +1023,7 @@ test("new user fails definitively without a browser CSPRNG and never sends a req
   ).toBeTruthy();
   expect(record.filter((entry) => entry.method === "POST")).toHaveLength(0);
   expect(
-    (screen.getByRole("button", { name: "Create user" }) as HTMLButtonElement)
+    (screen.getByRole("button", { name: "Add person" }) as HTMLButtonElement)
       .disabled,
   ).toBe(false);
   expect(screen.queryByText(/may or may not/i)).toBeNull();
@@ -964,8 +1035,10 @@ test("password reset fails definitively without a browser CSPRNG and stays retry
   vi.stubGlobal("fetch", vi.fn(routes({ record })));
   renderDirectory();
   await screen.findByRole("button", { name: "sam-ops" });
-  const row = screen.getByRole("button", { name: "sam-ops" }).closest("tr")!;
-  await userEvent.click(within(row).getByRole("button", { name: /Reset/ }));
+  const panel = await openPerson("sam-ops");
+  await userEvent.click(
+    within(panel).getByRole("button", { name: "Reset password" }),
+  );
   await userEvent.click(screen.getByRole("button", { name: "Reset password" }));
 
   expect(

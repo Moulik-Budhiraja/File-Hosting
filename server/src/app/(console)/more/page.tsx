@@ -1,27 +1,5 @@
-"use client";
+import { redirect } from "next/navigation";
 
-import Link from "next/link";
-
-import { useAuth } from "@/lib/auth-context";
-import { ConsolePage } from "@/ui/ConsoleShell";
-
-export default function MorePage() {
-  const { isAdmin } = useAuth();
-  return (
-    <ConsolePage active="more" title="More">
-      <nav className="more-links" aria-label="More console pages">
-        {isAdmin ? (
-          <Link className="button button-block" href="/users">
-            Users
-          </Link>
-        ) : null}
-        <Link className="button button-block" href="/keys">
-          API Keys
-        </Link>
-        <Link className="button button-block" href="/account">
-          Account
-        </Link>
-      </nav>
-    </ConsolePage>
-  );
+export default function Page() {
+  redirect("/account");
 }

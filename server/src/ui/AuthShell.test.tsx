@@ -2,7 +2,7 @@ import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, test, vi } from "vitest";
 
 import { AuthProvider, useAuth } from "@/lib/auth-context";
-import { AdminGate, ConsoleNav } from "./ConsoleShell";
+import { AdminGate, SettingsSide } from "./ConsoleShell";
 
 afterEach(() => {
   cleanup();
@@ -71,33 +71,41 @@ test("AuthProvider reports unauthenticated sessions instead of rendering", async
   expect(screen.queryByText(/signed in as/)).toBeNull();
 });
 
-test("members never see the Users nav item; admins do", async () => {
-  vi.stubGlobal(
-    "fetch",
-    vi.fn(async () => meResponse("member", "jordan")),
-  );
-  render(
-    <AuthProvider onUnauthenticated={vi.fn()}>
-      <ConsoleNav active="files" />
-    </AuthProvider>,
-  );
-  await screen.findByRole("link", { name: "Files" });
-  expect(screen.queryByRole("link", { name: "Users" })).toBeNull();
-  expect(screen.getByRole("link", { name: "More" })).toBeTruthy();
-  cleanup();
-
-  vi.stubGlobal(
-    "fetch",
-    vi.fn(async () => meResponse("admin", "ops-admin")),
-  );
-  render(
-    <AuthProvider onUnauthenticated={vi.fn()}>
-      <ConsoleNav active="files" />
-    </AuthProvider>,
-  );
-  expect(await screen.findByRole("link", { name: "Users" })).toBeTruthy();
-  expect(screen.getByRole("link", { name: "Overview" })).toBeTruthy();
-  expect(screen.getByRole("link", { name: "System" })).toBeTruthy();
+test("members are never offered the admin pages; admins are", async () => {
+  const offered = async (role: "admin" | "member") => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => meResponse(role, "jordan")),
+    );
+    render(
+      <AuthProvider onUnauthenticated={vi.fn()}>
+        <SettingsSide
+          active="account"
+          filesHref="/files?tag=bcu"
+          open={false}
+          onClose={vi.fn()}
+        />
+      </AuthProvider>,
+    );
+    await screen.findByRole("navigation", { name: "Settings" });
+    const links = screen
+      .getAllByRole("link")
+      .map((link) => link.getAttribute("href"));
+    cleanup();
+    return links;
+  };
+  expect(await offered("member")).toEqual([
+    "/files?tag=bcu",
+    "/account",
+    "/keys",
+  ]);
+  expect(await offered("admin")).toEqual([
+    "/files?tag=bcu",
+    "/account",
+    "/keys",
+    "/users",
+    "/system",
+  ]);
 });
 
 test("AdminGate shows a truthful permission-denied state to members", async () => {
@@ -112,10 +120,12 @@ test("AdminGate shows a truthful permission-denied state to members", async () =
       </AdminGate>
     </AuthProvider>,
   );
-  expect(await screen.findByText("403 · NOT ALLOWED")).toBeTruthy();
-  expect(screen.getByText("Admin account required.")).toBeTruthy();
-  expect(screen.getByRole("link", { name: "Go back" })).toBeTruthy();
-  expect(screen.queryByText(/signed in as/i)).toBeNull();
+  expect((await screen.findByRole("alert")).textContent).toContain(
+    "Admin account required.",
+  );
+  expect(
+    screen.getByRole("link", { name: "Go back" }).getAttribute("href"),
+  ).toBe("/files");
   expect(screen.queryByText("directory")).toBeNull();
 });
 
@@ -132,21 +142,4 @@ test("AdminGate renders admin content for admins", async () => {
     </AuthProvider>,
   );
   expect(await screen.findByText("directory")).toBeTruthy();
-});
-
-test("console surfaces contain no stale rollout label", async () => {
-  vi.stubGlobal(
-    "fetch",
-    vi.fn(async () => meResponse("admin", "ops-admin")),
-  );
-  const { ConsolePage } = await import("./ConsoleShell");
-  render(
-    <AuthProvider onUnauthenticated={vi.fn()}>
-      <ConsolePage active="files" title="Files">
-        <p>content</p>
-      </ConsolePage>
-    </AuthProvider>,
-  );
-  await screen.findByRole("heading", { name: "Files" });
-  expect(screen.queryByText("PROPOSED · BACKEND IN PR #7")).toBeNull();
 });

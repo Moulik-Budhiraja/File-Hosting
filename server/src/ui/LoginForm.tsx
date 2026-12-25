@@ -3,7 +3,14 @@
 import { useEffect, useId, useRef, useState } from "react";
 
 import { apiFetch, isApiError } from "@/lib/api";
+import { isNewHere, markSessionActive, withoutTask } from "@/lib/auth-context";
+import { page } from "@/lib/location";
+import { sanitizeNextPath } from "@/lib/next-path";
+import { safeStorageGet, safeStorageSet } from "@/lib/safe-storage";
+import { publishSessionChange } from "@/lib/session-signal";
 import type { PublicUser } from "@/lib/types";
+
+const LAST_USERNAME_KEY = "fs.last-username";
 
 // onSuccess may be invoked with no expiry when a lost login response is
 // reconciled through /api/auth/me (the expiry is not re-derivable there).
@@ -43,10 +50,24 @@ export function LoginForm({
   const [password, setPassword] = useState("");
   const [state, setState] = useState<LoginState>({ kind: "idle" });
   const [clock, setClock] = useState(() => Date.now());
+  const usernameRef = useRef<HTMLInputElement>(null);
   const passwordRef = useRef<HTMLInputElement>(null);
   const usernameId = useId();
   const passwordId = useId();
   const errorId = useId();
+
+  // The form arrives as HTML, so a person or a password manager can fill it
+  // in before this script runs. Take over what is already there.
+  useEffect(() => {
+    const typed = usernameRef.current?.value;
+    if (typed) setUsername(typed);
+    if (passwordRef.current?.value) setPassword(passwordRef.current.value);
+  }, []);
+
+  // The remembered name is only known in the browser, after that first HTML.
+  useEffect(() => {
+    if (initialUsername) setUsername((typed) => typed || initialUsername);
+  }, [initialUsername]);
 
   async function submit(event: React.FormEvent) {
     event.preventDefault();
@@ -66,6 +87,7 @@ export function LoginForm({
         method: "POST",
         body: { username, password },
         skipUnauthorizedHandler: true,
+        whoever: true,
       });
       onSuccess(result.user, result.expires_at);
     } catch (error) {
@@ -124,6 +146,7 @@ export function LoginForm({
     try {
       const me = await apiFetch<{ user: PublicUser | null }>("/api/auth/me", {
         skipUnauthorizedHandler: true,
+        whoever: true,
       });
       if (me.user?.username.toLocaleLowerCase("en-US") === intended) {
         onSuccess(me.user, undefined);
@@ -166,19 +189,26 @@ export function LoginForm({
   }
 
   return (
-    <form className="login-form" onSubmit={submit} noValidate>
+    // Posting keeps a password out of the address bar if the form is sent
+    // before this script has taken over.
+    <form
+      className="stacked-form login-form"
+      method="post"
+      onSubmit={submit}
+      noValidate
+    >
+      <h1>Sign in</h1>
       {notice === "session-expired" ? (
-        <p className="banner banner-warning" role="status">
-          Session expired.
-        </p>
+        <p role="status">Session expired.</p>
       ) : null}
-      <h1 className="section-label">Sign in</h1>
       <div className="field">
         <label htmlFor={usernameId}>Username</label>
         <input
           id={usernameId}
+          ref={usernameRef}
           name="username"
           type="text"
+          className="input"
           autoComplete="username"
           autoCapitalize="none"
           spellCheck={false}
@@ -196,6 +226,7 @@ export function LoginForm({
           ref={passwordRef}
           name="password"
           type="password"
+          className="input"
           autoComplete="current-password"
           value={password}
           aria-invalid={state.kind === "invalid" || undefined}
@@ -206,35 +237,43 @@ export function LoginForm({
           }}
         />
       </div>
-      <div aria-live="polite">
+      <button
+        type="submit"
+        className="button button-primary button-block"
+        disabled={state.kind === "submitting" || locked}
+      >
+        {state.kind === "submitting" ? "Signing in…" : "Sign in"}
+      </button>
+      {/* Below the button, so a message never moves the form. */}
+      <div className="form-outcome" aria-live="polite">
         {state.kind === "invalid" ? (
           <p className="field-error" id={errorId}>
             Username or password is incorrect.
           </p>
         ) : null}
         {throttled ? (
-          <div className="notice notice-warning">
-            <p className="notice-title">Too many attempts.</p>
-            <p>
+          <>
+            <p className="field-error">Too many attempts.</p>
+            <p className="login-countdown">
               {secondsRemaining === null
                 ? "Try again later."
                 : secondsRemaining > 0
                   ? `Try again in ${Math.floor(secondsRemaining / 60)} min ${secondsRemaining % 60} s.`
                   : "Try again now."}
             </p>
-          </div>
+          </>
         ) : null}
         {state.kind === "disabled" ? (
-          <div className="notice notice-danger">
-            <p className="notice-title">This account is disabled.</p>
+          <>
+            <p className="field-error">This account is disabled.</p>
             <p>Contact an administrator.</p>
-          </div>
+          </>
         ) : null}
         {state.kind === "temp-expired" ? (
-          <div className="notice notice-danger">
-            <p className="notice-title">Temporary password expired.</p>
+          <>
+            <p className="field-error">Temporary password expired.</p>
             <p>Ask an administrator for a new one.</p>
-          </div>
+          </>
         ) : null}
         {state.kind === "server-error" ? (
           <p className="field-error">Couldn&apos;t sign in. Try again.</p>
@@ -257,13 +296,59 @@ export function LoginForm({
           </p>
         ) : null}
       </div>
-      <button
-        type="submit"
-        className="button button-primary button-block"
-        disabled={state.kind === "submitting" || locked}
-      >
-        {state.kind === "submitting" ? "Signing in…" : "Sign in"}
-      </button>
     </form>
+  );
+}
+
+/** Where to go after signing in. Null when the browser's history knows. */
+function destination(next: string | null): string | null {
+  if (next !== "referrer") return sanitizeNextPath(next);
+  if (!document.referrer) return null;
+  try {
+    const referrer = new URL(document.referrer);
+    return sanitizeNextPath(
+      referrer.origin === window.location.origin
+        ? `${referrer.pathname}${referrer.search}${referrer.hash}`
+        : null,
+    );
+  } catch {
+    return sanitizeNextPath(null);
+  }
+}
+
+export function SignIn({
+  next,
+  expired,
+}: {
+  next: string | null;
+  expired: boolean;
+}) {
+  const [lastUsername, setLastUsername] = useState("");
+
+  useEffect(() => {
+    // The username is not a secret; it lets re-authentication return to the
+    // prior task with one field already filled. Restricted storage just
+    // degrades to an empty field.
+    if (expired) setLastUsername(safeStorageGet(LAST_USERNAME_KEY) ?? "");
+  }, [expired]);
+
+  return (
+    <main className="login">
+      <LoginForm
+        notice={expired ? "session-expired" : undefined}
+        initialUsername={lastUsername}
+        onSuccess={(user) => {
+          safeStorageSet(LAST_USERNAME_KEY, user.username);
+          markSessionActive();
+          // Every successful login (including replacing an existing session
+          // with another account) publishes a CHANGED version so other tabs
+          // refresh immediately.
+          publishSessionChange();
+          const target = destination(next);
+          if (target === null) window.history.back();
+          else page.leaveTo(isNewHere(user) ? withoutTask(target) : target);
+        }}
+      />
+    </main>
   );
 }

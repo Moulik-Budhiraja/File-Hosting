@@ -3,13 +3,13 @@ import userEvent from "@testing-library/user-event";
 import { act, useState } from "react";
 import { afterEach, expect, test, vi } from "vitest";
 
-import { apiFetch } from "@/lib/api";
+import { apiFetch, onSessionReplaced } from "@/lib/api";
 import { AuthProvider, SESSION_MARKER_KEY, useAuth } from "@/lib/auth-context";
 import {
   publishSessionChange,
   SESSION_VERSION_KEY,
 } from "@/lib/session-signal";
-import { ConsoleNav } from "@/ui/ConsoleShell";
+import { SettingsSide } from "@/ui/ConsoleShell";
 
 afterEach(() => {
   cleanup();
@@ -44,6 +44,22 @@ function errorResponse(status: number, code: string): Response {
     status,
     headers: { "content-type": "application/json" },
   });
+}
+
+/** The settings, where only an admin is offered People, and who is reading. */
+function Signed() {
+  const { user } = useAuth();
+  return (
+    <>
+      <p>signed in as {user.username}</p>
+      <SettingsSide
+        active="account"
+        filesHref="/files"
+        open={false}
+        onClose={() => undefined}
+      />
+    </>
+  );
 }
 
 function SignOutProbe() {
@@ -185,10 +201,10 @@ test("cross-tab storage changes to the session marker replace the identity", asy
   );
   render(
     <AuthProvider onUnauthenticated={vi.fn()}>
-      <ConsoleNav active="files" />
+      <Signed />
     </AuthProvider>,
   );
-  expect(await screen.findByRole("link", { name: "Users" })).toBeTruthy();
+  expect(await screen.findByRole("link", { name: "People" })).toBeTruthy();
 
   // Another tab signs in as a member; the storage event must trigger an
   // identity refresh, and the admin-only nav must disappear.
@@ -200,7 +216,7 @@ test("cross-tab storage changes to the session marker replace the identity", asy
     );
   });
   await waitFor(() =>
-    expect(screen.queryByRole("link", { name: "Users" })).toBeNull(),
+    expect(screen.queryByRole("link", { name: "People" })).toBeNull(),
   );
   expect(screen.getByText(/jordan/)).toBeTruthy();
 });
@@ -217,10 +233,10 @@ test("a cross-tab session-version storage write replaces the identity immediatel
   );
   render(
     <AuthProvider onUnauthenticated={vi.fn()}>
-      <ConsoleNav active="files" />
+      <Signed />
     </AuthProvider>,
   );
-  expect(await screen.findByRole("link", { name: "Users" })).toBeTruthy();
+  expect(await screen.findByRole("link", { name: "People" })).toBeTruthy();
 
   // Another tab publishes a changed session version (different account
   // signed in). No focus, no marker event — the version signal alone must
@@ -236,7 +252,7 @@ test("a cross-tab session-version storage write replaces the identity immediatel
     );
   });
   await waitFor(() =>
-    expect(screen.queryByRole("link", { name: "Users" })).toBeNull(),
+    expect(screen.queryByRole("link", { name: "People" })).toBeNull(),
   );
   expect(screen.getByText(/casey/)).toBeTruthy();
 });
@@ -252,10 +268,10 @@ test("a BroadcastChannel session publish replaces the identity without storage",
   );
   render(
     <AuthProvider onUnauthenticated={vi.fn()}>
-      <ConsoleNav active="files" />
+      <Signed />
     </AuthProvider>,
   );
-  expect(await screen.findByRole("link", { name: "Users" })).toBeTruthy();
+  expect(await screen.findByRole("link", { name: "People" })).toBeTruthy();
 
   currentRole = "member";
   // Simulates the real login/logout path in another same-origin context.
@@ -263,7 +279,7 @@ test("a BroadcastChannel session publish replaces the identity without storage",
     publishSessionChange();
   });
   await waitFor(() =>
-    expect(screen.queryByRole("link", { name: "Users" })).toBeNull(),
+    expect(screen.queryByRole("link", { name: "People" })).toBeNull(),
   );
 });
 
@@ -281,10 +297,10 @@ test("a failed background refresh keeps the rendered identity with a stale notic
   );
   render(
     <AuthProvider onUnauthenticated={vi.fn()}>
-      <ConsoleNav active="files" />
+      <Signed />
     </AuthProvider>,
   );
-  expect(await screen.findByRole("link", { name: "Users" })).toBeTruthy();
+  expect(await screen.findByRole("link", { name: "People" })).toBeTruthy();
 
   // A background refresh 5xx must NOT tear down the working UI…
   failing = true;
@@ -297,7 +313,7 @@ test("a failed background refresh keeps the rendered identity with a stale notic
     );
   });
   await screen.findByText(/couldn't be refreshed/i);
-  expect(screen.getByRole("link", { name: "Users" })).toBeTruthy();
+  expect(screen.getByRole("link", { name: "People" })).toBeTruthy();
   expect(screen.queryByText(/couldn't load your session/i)).toBeNull();
 
   // …and a successful retry clears the stale notice.
@@ -306,7 +322,7 @@ test("a failed background refresh keeps the rendered identity with a stale notic
   await waitFor(() =>
     expect(screen.queryByText(/couldn't be refreshed/i)).toBeNull(),
   );
-  expect(screen.getByRole("link", { name: "Users" })).toBeTruthy();
+  expect(screen.getByRole("link", { name: "People" })).toBeTruthy();
 });
 
 test("an initial load failure still shows the full recoverable fallback", async () => {
@@ -323,13 +339,13 @@ test("an initial load failure still shows the full recoverable fallback", async 
   );
   render(
     <AuthProvider onUnauthenticated={vi.fn()}>
-      <ConsoleNav active="files" />
+      <Signed />
     </AuthProvider>,
   );
   await screen.findByText(/couldn't load your session/i);
   failing = false;
   await userEvent.click(screen.getByRole("button", { name: "Retry" }));
-  expect(await screen.findByRole("link", { name: "Users" })).toBeTruthy();
+  expect(await screen.findByRole("link", { name: "People" })).toBeTruthy();
 });
 
 test("bounded background polling catches cookie drift without any events", async () => {
@@ -345,10 +361,10 @@ test("bounded background polling catches cookie drift without any events", async
   try {
     render(
       <AuthProvider onUnauthenticated={vi.fn()}>
-        <ConsoleNav active="files" />
+        <Signed />
       </AuthProvider>,
     );
-    await screen.findByRole("link", { name: "Users" });
+    await screen.findByRole("link", { name: "People" });
     const callsAfterMount = fetchMock.mock.calls.length;
 
     // The session was replaced outside any coordinated app flow (cookie
@@ -359,7 +375,7 @@ test("bounded background polling catches cookie drift without any events", async
       vi.advanceTimersByTime(61_000);
     });
     await waitFor(() =>
-      expect(screen.queryByRole("link", { name: "Users" })).toBeNull(),
+      expect(screen.queryByRole("link", { name: "People" })).toBeNull(),
     );
     // Bounded: one poll fired in that window, not a storm.
     expect(fetchMock.mock.calls.length).toBe(callsAfterMount + 1);
@@ -388,10 +404,10 @@ test("a visible tab reports idle expiry when its non-sliding probe expires", asy
   try {
     render(
       <AuthProvider onUnauthenticated={onUnauthenticated}>
-        <ConsoleNav active="files" />
+        <Signed />
       </AuthProvider>,
     );
-    await screen.findByRole("link", { name: "Users" });
+    await screen.findByRole("link", { name: "People" });
     await act(async () => {
       await Promise.resolve();
     });
@@ -416,10 +432,10 @@ test("window focus refreshes the identity, but not more than once per interval",
   vi.stubGlobal("fetch", fetchMock);
   render(
     <AuthProvider onUnauthenticated={vi.fn()}>
-      <ConsoleNav active="files" />
+      <Signed />
     </AuthProvider>,
   );
-  await screen.findByRole("link", { name: "Users" });
+  await screen.findByRole("link", { name: "People" });
   const callsAfterMount = fetchMock.mock.calls.length;
 
   // Immediately after mount a focus event must NOT storm the API.
@@ -437,7 +453,7 @@ test("window focus refreshes the identity, but not more than once per interval",
     window.dispatchEvent(new Event("focus"));
   });
   await waitFor(() =>
-    expect(screen.queryByRole("link", { name: "Users" })).toBeNull(),
+    expect(screen.queryByRole("link", { name: "People" })).toBeNull(),
   );
 });
 
@@ -453,10 +469,10 @@ test("an authoritative 403 triggers an identity refresh before further admin ren
   );
   render(
     <AuthProvider onUnauthenticated={vi.fn()}>
-      <ConsoleNav active="files" />
+      <Signed />
     </AuthProvider>,
   );
-  await screen.findByRole("link", { name: "Users" });
+  await screen.findByRole("link", { name: "People" });
 
   // The user was demoted out of band; the next admin call 403s.
   role = "member";
@@ -464,7 +480,7 @@ test("an authoritative 403 triggers an identity refresh before further admin ren
     await apiFetch("/api/users").catch(() => undefined);
   });
   await waitFor(() =>
-    expect(screen.queryByRole("link", { name: "Users" })).toBeNull(),
+    expect(screen.queryByRole("link", { name: "People" })).toBeNull(),
   );
 });
 
@@ -516,6 +532,27 @@ test("a same-role account replacement discards user-scoped child state", async (
   expect(screen.getByText("held fresh")).toBeTruthy();
 });
 
+test("an answer about the last person that arrives late is not shown", async () => {
+  const waiting: Array<(answer: Response) => void> = [];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(() => new Promise<Response>((answer) => waiting.push(answer))),
+  );
+  render(
+    <AuthProvider onUnauthenticated={vi.fn()}>
+      <UserScopedStateProbe />
+    </AuthProvider>,
+  );
+  // Someone else signs in on another tab while the first answer is coming.
+  act(() => publishSessionChange());
+  await waitFor(() => expect(waiting).toHaveLength(2));
+  await act(async () => waiting[1]!(meResponse("member", "member-b")));
+  await screen.findByText("viewer member-b · member");
+  await act(async () => waiting[0]!(meResponse("admin", "admin-a")));
+  await act(() => new Promise((done) => setTimeout(done, 10)));
+  expect(screen.getByText("viewer member-b · member")).toBeTruthy();
+});
+
 function UrlTaskProbe() {
   const { user } = useAuth();
   const [initialSearch] = useState(() => window.location.search);
@@ -541,7 +578,7 @@ test("a replacement identity sees a clean URL before its subtree initializes", a
   window.history.replaceState(
     null,
     "",
-    "/files?q=private-name&visibility=private&scope=mine&cursor=old-cursor&prev=old-prev&sel=old-selection&pend=old-pending&keep=route-state",
+    "/files?q=private-name&tag=private-tag&untagged=1&kind=image&visibility=private&archive=none&scope=mine&cursor=old-cursor&prev=old-prev&sel=old-selection&pend=old-pending&keep=route-state",
   );
   currentName = "url-member-b";
   act(() => publishSessionChange());
@@ -617,4 +654,99 @@ test("a role change for the same account also discards user-scoped child state",
   expect(screen.queryByText("held prior-user-private-data")).toBeNull();
   expect(screen.getByText("held fresh")).toBeTruthy();
   expect(window.location.search).toBe("");
+});
+
+function known(role: "admin" | "member", username: string) {
+  return {
+    user: {
+      id: `id-${username}`,
+      username,
+      role,
+      active: true,
+      created_at: "2026-07-01T00:00:00.000Z",
+      updated_at: "2026-07-01T00:00:00.000Z",
+    },
+    legacy_service_credential: false,
+    role,
+  };
+}
+
+test("a page sent with its reader shows at once and asks nothing", async () => {
+  const fetchMock = vi.fn();
+  vi.stubGlobal("fetch", fetchMock);
+  render(
+    <AuthProvider initial={known("admin", "ada")} onUnauthenticated={vi.fn()}>
+      <Signed />
+    </AuthProvider>,
+  );
+  expect(screen.getByText("signed in as ada")).toBeTruthy();
+  await act(async () => window.dispatchEvent(new Event("focus")));
+  expect(fetchMock).not.toHaveBeenCalled();
+  // Known here from now on, so a later sign-out counts as an expired session.
+  expect(window.localStorage.getItem(SESSION_MARKER_KEY)).toBe("1");
+});
+
+test("a page sent to someone else than this tab's last reader drops the last task", () => {
+  vi.stubGlobal("fetch", vi.fn());
+  const open = (username: string) =>
+    render(
+      <AuthProvider
+        initial={known("member", username)}
+        onUnauthenticated={vi.fn()}
+      >
+        <Signed />
+      </AuthProvider>,
+    );
+  const task = "/files?q=private-name&tag=private-tag&keep=1";
+  window.history.replaceState(null, "", task);
+  open("first").unmount();
+  open("first").unmount();
+  expect(window.location.search).toBe("?q=private-name&tag=private-tag&keep=1");
+  open("second");
+  expect(window.location.search).toBe("?keep=1");
+});
+
+test.each([
+  ["1", "session-expired"],
+  [null, "signed-out"],
+])(
+  "a page sent to no one leaves without asking (known before: %s)",
+  (marker, reason) => {
+    if (marker) window.localStorage.setItem(SESSION_MARKER_KEY, marker);
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    const onUnauthenticated = vi.fn();
+    render(
+      <AuthProvider signedOut onUnauthenticated={onUnauthenticated}>
+        <Signed />
+      </AuthProvider>,
+    );
+    expect(onUnauthenticated).toHaveBeenCalledExactlyOnceWith(reason);
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(screen.queryByText(/signed in as/)).toBeNull();
+  },
+);
+
+test("an ended session drops what was waiting to be sent before the page leaves", async () => {
+  let live = true;
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string) =>
+      live && url === "/api/auth/me"
+        ? meResponse("member", "member-a")
+        : errorResponse(401, "unauthorized"),
+    ),
+  );
+  const order: string[] = [];
+  const stop = onSessionReplaced(() => order.push("dropped"));
+  render(
+    <AuthProvider onUnauthenticated={() => order.push("left")}>
+      <UserScopedStateProbe />
+    </AuthProvider>,
+  );
+  await screen.findByText("viewer member-a · member");
+  live = false;
+  void apiFetch("/api/files");
+  await waitFor(() => expect(order).toEqual(["dropped", "left"]));
+  stop();
 });

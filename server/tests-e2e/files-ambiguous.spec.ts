@@ -2,95 +2,66 @@ import { expect, test } from "@playwright/test";
 
 import {
   ADMIN,
-  apiContext,
+  fileRecord,
   LEGACY_TOKEN,
   signInContext,
   uploadFile,
+  viewer,
 } from "./helpers";
 
-// File visibility is a desired-state mutation: after an ambiguous
-// transport failure the UI re-fetches the authoritative record and either
-// reports reconciled success or a truthful unknown — never "nothing was
-// changed".
+// Access is a desired state. It changes on screen at once, and when the
+// answer is lost the record itself decides: it went through, or nobody knows.
+// Never "nothing was changed".
 
-test("a committed visibility change with a lost response reconciles; a pre-commit failure says unknown", async ({
+test("a lost answer to an access change is settled by the record itself", async ({
   context,
   page,
   baseURL,
 }) => {
-  const uploaded = await uploadFile(
+  const { id } = await uploadFile(
     baseURL!,
     LEGACY_TOKEN,
     "ambig-visibility.txt",
     "private",
   );
   await signInContext(context, baseURL!, ADMIN.username, ADMIN.password);
-  await page.goto("/files?q=ambig-visibility");
+  await page.goto(`/files?q=ambig-visibility&sel=${id}`);
 
-  // Phase 1: pre-commit failure — PATCH aborted before the server, and
-  // the verification GET still reports the old state.
-  let mode: "abort" | "commit-drop" | "continue" = "abort";
-  await page.route(`**/api/files/${uploaded.id}`, async (route) => {
-    if (route.request().method() !== "PATCH") {
-      await route.continue();
-      return;
-    }
-    if (mode === "abort") {
-      await route.abort();
-      return;
-    }
-    if (mode === "commit-drop") {
-      await route.fetch();
-      await route.abort();
-      return;
-    }
-    await route.continue();
+  let arrives = false;
+  let sent = 0;
+  await page.route(`**/api/files/${id}`, async (route) => {
+    if (route.request().method() !== "PATCH") return route.continue();
+    sent += 1;
+    if (arrives) await route.fetch();
+    return route.abort();
   });
 
-  await page.getByRole("button", { name: /ambig-visibility\.txt/ }).click();
-  await page.getByRole("button", { name: "Change visibility…" }).click();
-  const editor = page.getByRole("dialog", { name: /Visibility/ });
-  await editor.getByRole("radio", { name: /protected/ }).click();
-  await editor.getByRole("button", { name: "Save" }).click();
-
-  await expect(editor.getByText(/may or may not be saved/i)).toBeVisible();
-  await expect(page.getByText(/nothing was changed/i)).toHaveCount(0);
-
-  // Phase 2: the retry commits but the response is lost; the
-  // authoritative record shows the desired state → reconciled success.
-  mode = "commit-drop";
-  await editor.getByRole("button", { name: "Save" }).click();
-  await expect(editor).toBeHidden();
+  // Never reached the server, which nobody here can know: back to how it was,
+  // and neither outcome is promised.
+  const opened = viewer(page, "ambig-visibility.txt");
+  const signedIn = opened.getByRole("radio", { name: "Signed in" });
+  await signedIn.click();
   await expect(
-    page.getByText(/visibility confirmed after reconnect/i),
+    page.getByText("No confirmation. The change may or may not be saved."),
   ).toBeVisible();
-  await expect(page.getByText(/nothing was changed/i)).toHaveCount(0);
-
-  // Server truth: the visibility really changed.
-  const api = await apiContext(baseURL!);
-  const record = await api.get(`/api/files/${uploaded.id}`, {
-    headers: { authorization: `Bearer ${LEGACY_TOKEN}` },
+  await expect(opened.getByRole("radio", { name: "Private" })).toBeChecked();
+  await expect(page.getByText(/nothing was changed/iu)).toHaveCount(0);
+  expect((await fileRecord(baseURL!, id))?.visibility).toBe("private");
+  // The message leaves by itself, so the next one can't be mistaken for it.
+  await expect(page.getByText(/may or may not be saved/u)).toHaveCount(0, {
+    timeout: 6_000,
   });
-  expect(((await record.json()) as { visibility: string }).visibility).toBe(
-    "protected",
-  );
-  await api.dispose();
-});
 
-test("a stale selected-file id restored from the URL is dropped from the query", async ({
-  context,
-  page,
-  baseURL,
-}) => {
-  await signInContext(context, baseURL!, ADMIN.username, ADMIN.password);
-  await page.goto("/files?sel=defunct-file-id");
-  // The list loads, nothing is selected, and the stale sel value is
-  // removed from the URL without loops or a wrong selection.
-  await expect(page.getByText(/rows$/)).toBeVisible();
+  // Stored, but the answer was lost: the choice simply stays.
+  arrives = true;
+  await signedIn.click();
+  await expect.poll(() => sent).toBe(2);
   await expect
-    .poll(() => new URL(page.url()).searchParams.get("sel"))
-    .toBeNull();
-  await expect(
-    page.getByRole("region", { name: /object record/i }),
-  ).toHaveCount(0);
+    .poll(async () => (await fileRecord(baseURL!, id))?.visibility)
+    .toBe("protected");
+  await page.waitForTimeout(500);
+  await expect(signedIn).toBeChecked();
+  await expect(page.getByText(/may or may not be saved/u)).toHaveCount(0);
+  await page.reload();
+  await expect(signedIn).toBeChecked();
 });

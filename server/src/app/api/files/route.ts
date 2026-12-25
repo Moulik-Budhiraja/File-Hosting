@@ -3,8 +3,10 @@ import { decodeCursor } from "@/server/files/database";
 import { AppError } from "@/server/files/errors";
 import { requestBody, requireApiContext } from "@/server/files/request";
 import {
+  ownerFilter,
   parseArchive,
   parseBoolean,
+  parseKind,
   parseLimit,
   parseVisibility,
   validateFilename,
@@ -90,30 +92,15 @@ export async function GET(request: Request): Promise<Response> {
         "archive must be tar.gz or none",
       );
     }
-    // Backward-compatible owner scope: only the literal "me" is accepted,
-    // resolved server-side so the filter runs in SQL before pagination.
-    const ownerValue = params.get("owner");
-    let owner: string | undefined;
-    if (ownerValue !== null) {
-      if (ownerValue !== "me") {
-        throw new AppError(400, "invalid_owner", "owner must be 'me'");
-      }
-      if (!principal.userId) {
-        throw new AppError(
-          400,
-          "invalid_owner",
-          "owner=me requires a user credential",
-        );
-      }
-      owner = principal.userId;
-    }
     const result = await service.list({
       q: params.get("q") ?? undefined,
       name: params.get("name") ?? undefined,
       tags: validateTags(params.getAll("tag")),
       visibility,
+      untagged: parseBoolean(params.get("untagged")),
+      kind: parseKind(params.get("kind")),
       archive: archiveValue ?? undefined,
-      owner,
+      owner: ownerFilter(params.get("owner"), principal.userId),
       access: { role: principal.role, userId: principal.userId },
       limit: parseLimit(params.get("limit")),
       cursor: params.get("cursor")
@@ -121,7 +108,10 @@ export async function GET(request: Request): Promise<Response> {
         : undefined,
     });
     return json({
-      items: result.files.map((file) => service.toMetadata(file)),
+      items: result.files.map((file) => ({
+        ...service.toMetadata(file),
+        stored_image: result.storedImages.get(file.id) ?? null,
+      })),
       next_cursor: result.nextCursor,
     });
   } catch (error) {

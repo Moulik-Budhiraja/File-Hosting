@@ -1,5 +1,3 @@
-import { Readable } from "node:stream";
-
 import { AppError } from "@/server/files/errors";
 import { errorResponse, notFound } from "@/server/files/http";
 import { evaluatePreconditions } from "@/server/files/http-conditional";
@@ -27,17 +25,15 @@ async function respond(
   head: boolean,
 ): Promise<Response> {
   let sizeForRangeError: number | undefined;
-  let closeObject: (() => Promise<void>) | undefined;
   try {
     const { id, profile } = await context.params;
     const { service, file } = await getViewableFile(request, id);
     if (!isProfile(profile)) throw notFound();
     const derivative = await service.getDerivative(file.id, profile);
     if (!derivative) throw notFound();
-    const handle = await service.openDerivativeObject(derivative).catch(() => {
+    const bytes = await service.readDerivativeObject(derivative).catch(() => {
       throw notFound();
     });
-    closeObject = () => handle.close();
     sizeForRangeError = derivative.size;
     const etag = `"sha256-${derivative.sha256}"`;
     const lastModified = new Date(derivative.createdAt);
@@ -50,8 +46,6 @@ async function respond(
       "x-content-type-options": "nosniff",
     });
     if (precondition.status) {
-      await handle.close();
-      closeObject = undefined;
       return new Response(null, {
         status: precondition.status,
         headers: conditionalHeaders,
@@ -66,6 +60,7 @@ async function respond(
       "accept-ranges": "bytes",
       "cache-control": "no-store",
       "content-length": String(contentLength),
+      "x-file-length": String(contentLength),
       "content-security-policy":
         "sandbox; default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
       "content-type": "image/webp",
@@ -80,23 +75,11 @@ async function respond(
         `bytes ${range.start}-${range.end}/${derivative.size}`,
       );
     }
-    if (head || derivative.size === 0) {
-      await handle.close();
-      closeObject = undefined;
-      return new Response(null, { status: range ? 206 : 200, headers });
-    }
-    const stream = handle.createReadStream({
-      start: range?.start ?? 0,
-      end: range?.end,
-      autoClose: true,
-    });
-    closeObject = undefined;
     return new Response(
-      Readable.toWeb(stream) as unknown as ReadableStream<Uint8Array>,
+      head ? null : range ? bytes.subarray(range.start, range.end + 1) : bytes,
       { status: range ? 206 : 200, headers },
     );
   } catch (error) {
-    await closeObject?.().catch(() => undefined);
     if (error instanceof AppError && error.status === 416) {
       const response = errorResponse(error);
       if (sizeForRangeError !== undefined) {

@@ -74,8 +74,11 @@ export async function getViewableFile(
   id: string,
 ): Promise<{ service: FileService; file: StoredFile }> {
   const service = await getFileService();
-  const principal = await authenticate(request, service);
   const file = await service.get(id);
+  // Only a public file can skip the credential check. Missing, private and
+  // protected files all take the same path so they stay indistinguishable.
+  if (file?.visibility === "public") return { service, file };
+  const principal = await authenticate(request, service);
   if (!file || !canRead(file, principal)) throw notFound();
   return { service, file };
 }

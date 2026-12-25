@@ -1,6 +1,9 @@
 import { cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { renderToString } from "react-dom/server";
 import { afterEach, expect, test, vi } from "vitest";
+
+vi.mock("next/navigation", () => ({ useRouter: () => ({}) }));
 
 import { LoginForm } from "./LoginForm";
 
@@ -424,4 +427,39 @@ test("editing after a throttle keeps the truthful lock warning but re-enables re
     name: "Sign in",
   }) as HTMLButtonElement;
   expect(submit.disabled).toBe(false);
+});
+
+test("a remembered username that arrives late never replaces what was typed", async () => {
+  const { rerender } = render(<LoginForm onSuccess={vi.fn()} />);
+  const username = screen.getByLabelText("Username") as HTMLInputElement;
+  rerender(<LoginForm onSuccess={vi.fn()} initialUsername="ops-admin" />);
+  expect(username.value).toBe("ops-admin");
+
+  cleanup();
+  const typed = render(<LoginForm onSuccess={vi.fn()} />);
+  await userEvent.type(screen.getByLabelText("Username"), "someone");
+  typed.rerender(<LoginForm onSuccess={vi.fn()} initialUsername="ops-admin" />);
+  expect((screen.getByLabelText("Username") as HTMLInputElement).value).toBe(
+    "someone",
+  );
+});
+
+test("what was filled in before the script ran is kept and sent", async () => {
+  const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) =>
+    jsonResponse(200, { user, expires_at: "2026-08-07T00:00:00.000Z" }),
+  );
+  vi.stubGlobal("fetch", fetchMock);
+  const container = document.createElement("div");
+  document.body.append(container);
+  container.innerHTML = renderToString(<LoginForm onSuccess={vi.fn()} />);
+  container.querySelector<HTMLInputElement>('[name="username"]')!.value =
+    "ops-admin";
+  container.querySelector<HTMLInputElement>('[name="password"]')!.value =
+    "typed early";
+  render(<LoginForm onSuccess={vi.fn()} />, { container, hydrate: true });
+  await userEvent.click(screen.getByRole("button", { name: "Sign in" }));
+  expect(JSON.parse(fetchMock.mock.calls[0]![1]!.body as string)).toEqual({
+    username: "ops-admin",
+    password: "typed early",
+  });
 });

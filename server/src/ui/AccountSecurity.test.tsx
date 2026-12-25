@@ -60,7 +60,7 @@ function renderAccount(onPasswordChanged = vi.fn()) {
 async function fillPasswords(current: string, next: string, confirm: string) {
   await userEvent.type(screen.getByLabelText("Current password"), current);
   await userEvent.type(screen.getByLabelText("New password"), next);
-  await userEvent.type(screen.getByLabelText("Confirm new password"), confirm);
+  await userEvent.type(screen.getByLabelText("New password again"), confirm);
 }
 
 test("shows account facts and signs out through the logout endpoint", async () => {
@@ -74,10 +74,7 @@ test("shows account facts and signs out through the logout endpoint", async () =
   });
   renderAccount();
   expect(await screen.findByText("jordan")).toBeTruthy();
-  expect(screen.getByText("member")).toBeTruthy();
-  expect(screen.getByText("signed in")).toBeTruthy();
-  expect(screen.getByText("expires")).toBeTruthy();
-  expect(screen.getByText("12 h idle · 7 d max")).toBeTruthy();
+  expect(screen.getByText("Member")).toBeTruthy();
   expect(screen.queryByText(/signs out every session/i)).toBeNull();
   await userEvent.click(screen.getByRole("button", { name: "Sign out" }));
   expect(calls).toContain("POST /api/auth/logout");
@@ -97,7 +94,7 @@ test("too-short new passwords are rejected inline without any request", async ()
   await userEvent.click(
     screen.getByRole("button", { name: "Change password" }),
   );
-  expect(screen.getByText("Too short — 12+ characters.")).toBeTruthy();
+  expect(screen.getByText("Too short. Use 12+ characters.")).toBeTruthy();
   expect(mutations).toEqual([]);
 });
 
@@ -344,13 +341,13 @@ test("a new password over 72 UTF-8 bytes is rejected on the new field without an
   await userEvent.type(screen.getByLabelText("Current password"), "old pass!");
   await userEvent.click(screen.getByLabelText("New password"));
   await userEvent.paste(emoji20);
-  await userEvent.click(screen.getByLabelText("Confirm new password"));
+  await userEvent.click(screen.getByLabelText("New password again"));
   await userEvent.paste(emoji20);
   await userEvent.click(
     screen.getByRole("button", { name: "Change password" }),
   );
   expect(
-    screen.getByText(/too long — 80 of 72 maximum utf-8 bytes/i),
+    screen.getByText(/too long. 80 of 72 maximum utf-8 bytes/i),
   ).toBeTruthy();
   const newField = screen.getByLabelText("New password");
   expect(newField.getAttribute("aria-invalid")).toBe("true");
@@ -443,7 +440,7 @@ test("editing either new-password value clears a stale mismatch judgment", async
   await screen.findByText("Doesn't match.");
 
   const next = screen.getByLabelText("New password");
-  const confirmation = screen.getByLabelText("Confirm new password");
+  const confirmation = screen.getByLabelText("New password again");
   await userEvent.clear(next);
   await userEvent.type(next, "new password 124");
 
@@ -501,7 +498,7 @@ test("a failed sign-out keeps the session and shows an actionable error", async 
   await screen.findByText("jordan");
   await userEvent.click(screen.getByRole("button", { name: "Sign out" }));
   expect(
-    await screen.findByText(/couldn't sign out — you are still signed in/i),
+    await screen.findByText(/couldn't sign out. you are still signed in/i),
   ).toBeTruthy();
   // Still authenticated: the account facts remain visible for retry.
   expect(screen.getByText("jordan")).toBeTruthy();

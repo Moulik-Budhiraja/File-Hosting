@@ -42,6 +42,7 @@ async function respond(
       "cache-control": "no-store",
       "content-disposition": contentDisposition(file.name),
       "content-length": String(contentLength),
+      "x-file-length": String(contentLength),
       "content-security-policy": `sandbox; default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors ${frameAncestors}`,
       "content-type": file.mimeType,
       etag: `"sha256-${file.sha256}"`,

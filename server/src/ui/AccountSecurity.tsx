@@ -1,14 +1,17 @@
 "use client";
 
-import Link from "next/link";
 import { useEffect, useId, useRef, useState } from "react";
 
 import { apiFetch, isApiError } from "@/lib/api";
 import { useAuth } from "@/lib/auth-context";
-import { formatDate, formatDateTime } from "@/lib/format";
-import { SESSION_IDLE_HOURS, SESSION_MAX_DAYS } from "@/lib/session-policy";
 import { publishSessionChange } from "@/lib/session-signal";
 import { MAX_PASSWORD_UTF8_BYTES, checkPassword } from "@/lib/password-policy";
+import { uploadsAreRunning } from "@/lib/uploads";
+import { PageHead } from "./ConsoleShell";
+import { Dialog } from "./Dialog";
+
+// A plain link: the page is loaded afresh around every sign-in.
+const SIGN_IN_AGAIN = "/login?next=%2Faccount";
 
 type FormState =
   | { kind: "idle" }
@@ -27,7 +30,7 @@ type FormState =
   | { kind: "outcome-unknown" };
 
 export function AccountSecurity() {
-  const { user, session, signOut, refresh } = useAuth();
+  const { user, isAdmin, signOut, refresh } = useAuth();
   const [currentPassword, setCurrentPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
@@ -36,6 +39,7 @@ export function AccountSecurity() {
   const [state, setState] = useState<FormState>({ kind: "idle" });
   const [signOutFailed, setSignOutFailed] = useState(false);
   const [signingOut, setSigningOut] = useState(false);
+  const [losesUploads, setLosesUploads] = useState(false);
   const currentId = useId();
   const newId = useId();
   const confirmId = useId();
@@ -63,8 +67,8 @@ export function AccountSecurity() {
       check.ok
         ? null
         : check.reason === "too-short"
-          ? "Too short — 12+ characters."
-          : `Too long — ${check.bytes} of ${MAX_PASSWORD_UTF8_BYTES} maximum UTF-8 bytes.`,
+          ? "Too short. Use 12+ characters."
+          : `Too long. ${check.bytes} of ${MAX_PASSWORD_UTF8_BYTES} maximum UTF-8 bytes.`,
     );
     setMismatch(differs);
     if (!check.ok || differs) return;
@@ -150,32 +154,132 @@ export function AccountSecurity() {
   }
 
   return (
-    <>
-      <p className="page-statline">
-        <span>{user.username}</span> · <span>{user.role}</span> · created{" "}
-        {formatDate(user.created_at)}
-      </p>
-      <div className="account-grid">
-        <section className="account-form-region" aria-label="Change password">
-          <h2 className="section-label">Change password</h2>
-          <div aria-live="polite">
+    <div className="page">
+      <PageHead title="Account">
+        <button
+          type="button"
+          className="button"
+          disabled={signingOut}
+          onClick={() => {
+            if (uploadsAreRunning()) setLosesUploads(true);
+            else void handleSignOut();
+          }}
+        >
+          {signingOut ? "Signing out…" : "Sign out"}
+        </button>
+      </PageHead>
+
+      <div className="account">
+        <span className="avatar" aria-hidden="true">
+          {Array.from(user.username)[0]}
+        </span>
+        <div className="account-who">
+          <p className="account-name" title={user.username}>
+            {user.username}
+          </p>
+          <p className="muted">{isAdmin ? "Admin" : "Member"}</p>
+        </div>
+      </div>
+
+      <section aria-label="Change password">
+        <h2>Change password</h2>
+        <form className="stacked-form" onSubmit={submit} noValidate>
+          <div className="field">
+            <label htmlFor={currentId}>Current password</label>
+            <input
+              ref={currentInputRef}
+              id={currentId}
+              type="password"
+              className="input"
+              autoComplete="current-password"
+              value={currentPassword}
+              aria-invalid={state.kind === "current-rejected" || undefined}
+              aria-describedby={
+                state.kind === "current-rejected" ? currentErrorId : undefined
+              }
+              onChange={(event) => {
+                setCurrentPassword(event.target.value);
+                if (state.kind === "current-rejected") {
+                  setState({ kind: "idle" });
+                }
+              }}
+            />
+            {state.kind === "current-rejected" ? (
+              <p className="field-error" id={currentErrorId} role="alert">
+                {state.message}
+              </p>
+            ) : null}
+          </div>
+          <div className="field">
+            <label htmlFor={newId}>New password</label>
+            <input
+              id={newId}
+              type="password"
+              className="input"
+              autoComplete="new-password"
+              value={newPassword}
+              aria-invalid={newFieldInvalid || undefined}
+              aria-describedby={newFieldInvalid ? newErrorId : undefined}
+              onChange={(event) => {
+                setNewPassword(event.target.value);
+                setNewError(null);
+                setMismatch(false);
+                if (state.kind === "new-rejected") setState({ kind: "idle" });
+              }}
+            />
+            {newFieldInvalid ? (
+              <p className="field-error" id={newErrorId} role="alert">
+                {state.kind === "new-rejected" ? state.message : newError}
+              </p>
+            ) : null}
+          </div>
+          <div className="field">
+            <label htmlFor={confirmId}>New password again</label>
+            <input
+              id={confirmId}
+              type="password"
+              className="input"
+              autoComplete="new-password"
+              value={confirmPassword}
+              aria-invalid={mismatch || undefined}
+              aria-describedby={mismatch ? confirmErrorId : undefined}
+              onChange={(event) => {
+                setConfirmPassword(event.target.value);
+                setMismatch(false);
+              }}
+            />
+            {mismatch ? (
+              <p className="field-error" id={confirmErrorId} role="alert">
+                Doesn&apos;t match.
+              </p>
+            ) : null}
+          </div>
+          <button
+            type="submit"
+            className="button button-primary"
+            disabled={state.kind === "submitting"}
+          >
+            {state.kind === "submitting" ? "Changing…" : "Change password"}
+          </button>
+          {/* Below the button, so an outcome never moves the form. */}
+          <div className="form-outcome" aria-live="polite">
             {state.kind === "success" ? (
-              <p className="banner banner-success" role="status">
+              <p role="status">
                 Password changed. Other sessions were signed out.
               </p>
             ) : null}
             {state.kind === "outcome-unknown" ? (
-              <div className="notice notice-danger">
-                <p className="notice-title">Request timed out.</p>
+              <>
+                <p className="field-error">Request timed out.</p>
                 <p>Password may have changed. Try the new password first.</p>
-                <Link href="/login?next=%2Faccount" ref={recoveryLinkRef}>
+                <a href={SIGN_IN_AGAIN} ref={recoveryLinkRef}>
                   Go to sign in
-                </Link>
-              </div>
+                </a>
+              </>
             ) : null}
             {state.kind === "server-error" ? (
-              <div className="notice notice-danger">
-                <p className="notice-title">Password not changed.</p>
+              <>
+                <p className="field-error">Password not changed.</p>
                 <button
                   type="button"
                   className="link-button"
@@ -186,131 +290,54 @@ export function AccountSecurity() {
                 >
                   Try again
                 </button>
-              </div>
-            ) : null}
-            {state.kind === "session-ended" ? (
-              <div className="notice notice-danger">
-                <p className="notice-title">Session expired.</p>
-                <p>Sign in again to change your password.</p>
-                <Link href="/login?next=%2Faccount">Go to sign in</Link>
-              </div>
-            ) : null}
-          </div>
-          <form onSubmit={submit} noValidate>
-            <div className="field">
-              <label htmlFor={currentId}>Current password</label>
-              <input
-                ref={currentInputRef}
-                id={currentId}
-                type="password"
-                autoComplete="current-password"
-                value={currentPassword}
-                aria-invalid={state.kind === "current-rejected" || undefined}
-                aria-describedby={
-                  state.kind === "current-rejected" ? currentErrorId : undefined
-                }
-                onChange={(event) => {
-                  setCurrentPassword(event.target.value);
-                  if (state.kind === "current-rejected") {
-                    setState({ kind: "idle" });
-                  }
-                }}
-              />
-              {state.kind === "current-rejected" ? (
-                <p className="field-error" id={currentErrorId}>
-                  {state.message}
-                </p>
-              ) : null}
-            </div>
-            <div className="field">
-              <label htmlFor={newId}>New password</label>
-              <input
-                id={newId}
-                type="password"
-                autoComplete="new-password"
-                value={newPassword}
-                aria-invalid={newFieldInvalid || undefined}
-                aria-describedby={newFieldInvalid ? newErrorId : undefined}
-                onChange={(event) => {
-                  setNewPassword(event.target.value);
-                  setNewError(null);
-                  setMismatch(false);
-                  if (state.kind === "new-rejected") setState({ kind: "idle" });
-                }}
-              />
-              {newFieldInvalid ? (
-                <p className="field-error" id={newErrorId}>
-                  {state.kind === "new-rejected" ? state.message : newError}
-                </p>
-              ) : (
-                <p className="field-hint">12+ characters</p>
-              )}
-            </div>
-            <div className="field">
-              <label htmlFor={confirmId}>Confirm new password</label>
-              <input
-                id={confirmId}
-                type="password"
-                autoComplete="new-password"
-                value={confirmPassword}
-                aria-invalid={mismatch || undefined}
-                aria-describedby={mismatch ? confirmErrorId : undefined}
-                onChange={(event) => {
-                  setConfirmPassword(event.target.value);
-                  setMismatch(false);
-                }}
-              />
-              {mismatch ? (
-                <p className="field-error" id={confirmErrorId}>
-                  Doesn&apos;t match.
-                </p>
-              ) : null}
-            </div>
-            <button
-              type="submit"
-              className="button button-primary"
-              disabled={state.kind === "submitting"}
-            >
-              {state.kind === "submitting" ? "Changing…" : "Change password"}
-            </button>
-          </form>
-        </section>
-        <aside className="account-session" aria-label="This session">
-          <h2 className="section-label">This session</h2>
-          <dl className="fact-list">
-            {session ? (
-              <>
-                <div className="fact-row">
-                  <dt>signed in</dt>
-                  <dd>{formatDateTime(session.created_at)}</dd>
-                </div>
-                <div className="fact-row">
-                  <dt>expires</dt>
-                  <dd>
-                    {SESSION_IDLE_HOURS} h idle · {SESSION_MAX_DAYS} d max
-                  </dd>
-                </div>
               </>
             ) : null}
-          </dl>
-          <div aria-live="polite">
-            {signOutFailed ? (
-              <p className="notice notice-danger" role="alert">
-                Couldn&apos;t sign out — you are still signed in. Check your
-                connection and try again.
-              </p>
+            {state.kind === "session-ended" ? (
+              <>
+                <p className="field-error">Session expired.</p>
+                <p>Sign in again to change your password.</p>
+                <a href={SIGN_IN_AGAIN}>Go to sign in</a>
+              </>
             ) : null}
           </div>
-          <button
-            type="button"
-            className="button"
-            disabled={signingOut}
-            onClick={() => void handleSignOut()}
-          >
-            {signingOut ? "Signing out…" : "Sign out"}
-          </button>
-        </aside>
-      </div>
-    </>
+        </form>
+      </section>
+
+      {losesUploads ? (
+        <Dialog
+          title="Files are still uploading"
+          onClose={() => setLosesUploads(false)}
+          footer={
+            <>
+              <button
+                type="button"
+                className="button"
+                onClick={() => setLosesUploads(false)}
+              >
+                Stay signed in
+              </button>
+              <button
+                type="button"
+                className="button button-danger"
+                onClick={() => {
+                  setLosesUploads(false);
+                  void handleSignOut();
+                }}
+              >
+                Stop and sign out
+              </button>
+            </>
+          }
+        >
+          <p>Signing out stops the ones that haven&apos;t finished.</p>
+        </Dialog>
+      ) : null}
+      {signOutFailed ? (
+        <p className="toast toast-warning" role="alert">
+          Couldn&apos;t sign out. You are still signed in. Check your connection
+          and try again.
+        </p>
+      ) : null}
+    </div>
   );
 }

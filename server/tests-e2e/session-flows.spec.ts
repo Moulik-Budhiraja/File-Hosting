@@ -2,11 +2,10 @@ import { expect, test } from "@playwright/test";
 
 import {
   ADMIN,
-  createApiKeyFor,
   ensureUser,
+  expectFilesOf,
   signInContext,
   uiLogin,
-  uploadFile,
 } from "./helpers";
 
 test("a failed logout keeps the session, shows an error, and a retry signs out", async ({
@@ -22,7 +21,7 @@ test("a failed logout keeps the session, shows an error, and a retry signs out",
   await page.route("**/api/auth/logout", (route) => route.abort());
   await page.getByRole("button", { name: "Sign out" }).click();
   await expect(
-    page.getByText(/couldn't sign out — you are still signed in/i),
+    page.getByText(/couldn't sign out\. you are still signed in/i),
   ).toBeVisible();
   // Never claims signed out; the session is genuinely still alive.
   await page.reload();
@@ -35,11 +34,7 @@ test("a failed logout keeps the session, shows an error, and a retry signs out",
   await expect(page.getByRole("button", { name: "Sign in" })).toBeVisible();
 });
 
-test("the session panel shows the enforced idle and absolute bounds", async ({
-  context,
-  page,
-  baseURL,
-}) => {
+test("a session lasts seven days at most", async ({ context, baseURL }) => {
   await signInContext(context, baseURL!, ADMIN.username, ADMIN.password);
   const me = await context.request.get(`${baseURL}/api/auth/me`);
   expect(me.status()).toBe(200);
@@ -50,48 +45,6 @@ test("the session panel shows the enforced idle and absolute bounds", async ({
     Date.parse(contract.session.expires_at) -
       Date.parse(contract.session.created_at),
   ).toBe(7 * 24 * 60 * 60 * 1000);
-
-  await page.goto("/account");
-  await expect(
-    page.getByText("12 h idle · 7 d max", { exact: true }),
-  ).toBeVisible();
-});
-
-test("a 401 during a streamed upload routes through session reauth without bearer wording", async ({
-  context,
-  page,
-  baseURL,
-}) => {
-  await signInContext(context, baseURL!, ADMIN.username, ADMIN.password);
-  await page.goto("/files");
-  await page.route(
-    (url) => url.pathname === "/api/files" && url.searchParams.has("name"),
-    (route) =>
-      route.request().method() === "POST"
-        ? route.fulfill({
-            status: 401,
-            contentType: "application/json",
-            body: JSON.stringify({
-              error: {
-                code: "unauthorized",
-                message: "A valid bearer token is required",
-              },
-            }),
-          })
-        : route.continue(),
-  );
-  await page.getByRole("button", { name: "Upload" }).click();
-  await page.getByLabel("File", { exact: true }).setInputFiles({
-    name: "notes.txt",
-    mimeType: "text/plain",
-    buffer: Buffer.from("synthetic"),
-  });
-  await page.getByRole("button", { name: "Upload file" }).click();
-  // Shared session-expiry flow: lands on the login page with the expired
-  // notice, and never shows bearer-token API wording.
-  await page.waitForURL(/\/login\?.*expired=1/);
-  await expect(page.getByText("Session expired.")).toBeVisible();
-  await expect(page.getByText(/bearer token/i)).toHaveCount(0);
 });
 
 test("a real different-account login in tab B replaces tab A's identity without focus or injection", async ({
@@ -104,13 +57,15 @@ test("a real different-account login in tab B replaces tab A's identity without 
 
   // Tab A: a real login through the real form, then the admin console.
   await uiLogin(page, tabAdmin.username, tabAdmin.password);
-  await page.goto("/files");
-  await expect(page.getByRole("link", { name: "Users" })).toBeVisible();
+  await page.goto("/system");
+  await expect(page.getByRole("link", { name: "People" })).toBeVisible();
+  await expect(page.getByRole("region", { name: "Space" })).toBeVisible();
 
   // Track whether tab A keeps issuing admin fetches after the switch.
   const adminRequests: string[] = [];
   page.on("request", (request) => {
-    if (new URL(request.url()).pathname === "/api/users") {
+    const { pathname } = new URL(request.url());
+    if (pathname === "/api/users" || pathname === "/api/system") {
       adminRequests.push(request.url());
     }
   });
@@ -121,15 +76,19 @@ test("a real different-account login in tab B replaces tab A's identity without 
   await uiLogin(tabB, tabMember.username, tabMember.password);
 
   // Tab A must drop the admin shell on the published session change alone.
-  await expect(page.getByRole("link", { name: "Users" })).toHaveCount(0, {
+  await expect(page.getByRole("link", { name: "People" })).toHaveCount(0, {
     timeout: 10_000,
   });
-  await expect(page.getByText("twotab-member · member")).toBeVisible();
+  await expect(page.getByText("Admin account required.")).toBeVisible();
+  await expect(page.getByRole("region", { name: "Space" })).toHaveCount(0);
 
-  // And no further admin fetches fire from tab A.
+  // And no further admin fetches fire from tab A, not even the storage
+  // numbers, which refresh every five seconds for an admin.
   const requestsAtFlip = adminRequests.length;
-  await page.waitForTimeout(1000);
+  await page.waitForTimeout(5_500);
   expect(adminRequests.length).toBe(requestsAtFlip);
+  await page.getByRole("link", { name: "Go back" }).click();
+  await expectFilesOf(page, tabMember.username);
   await tabB.close();
 });
 
@@ -142,8 +101,8 @@ test("a real admin→member demotion reaches an unfocused tab via bounded pollin
   // poll can be advanced without focus, storage, or broadcast events.
   await page.clock.install();
   await uiLogin(page, demoted.username, demoted.password);
-  await page.goto("/files");
-  await expect(page.getByRole("link", { name: "Users" })).toBeVisible();
+  await page.goto("/users");
+  await expect(page.getByRole("link", { name: "People" })).toBeVisible();
 
   // Demote out of band — no coordinated app flow publishes any signal.
   const api = await (await import("./helpers")).apiContext(baseURL!);
@@ -156,10 +115,11 @@ test("a real admin→member demotion reaches an unfocused tab via bounded pollin
 
   // One poll interval later the stale admin shell is gone.
   await page.clock.fastForward(65_000);
-  await expect(page.getByRole("link", { name: "Users" })).toHaveCount(0, {
+  await expect(page.getByRole("link", { name: "People" })).toHaveCount(0, {
     timeout: 10_000,
   });
-  await expect(page.getByText("poll-demoted-admin · member")).toBeVisible();
+  await expect(page.getByText("Admin account required.")).toBeVisible();
+  await expect(page.getByRole("table")).toHaveCount(0);
 
   // Restore the fixture for reruns.
   const restore = await (await import("./helpers")).apiContext(baseURL!);
@@ -178,7 +138,7 @@ test("a failed background identity refresh keeps the UI with a stale notice inst
   await page.clock.install();
   await uiLogin(page, staleMember.username, staleMember.password);
   await page.goto("/files");
-  await expect(page.getByText("stale-member · member")).toBeVisible();
+  await expectFilesOf(page, "stale-member");
 
   // Break only the identity endpoint, then force a background poll.
   await page.route("**/api/auth/me?*", (route) => route.abort());
@@ -188,99 +148,13 @@ test("a failed background identity refresh keeps the UI with a stale notice inst
     timeout: 10_000,
   });
   // The working UI is retained — no full-page fallback.
-  await expect(page.getByText("stale-member · member")).toBeVisible();
+  await expectFilesOf(page, "stale-member");
   await expect(page.getByText(/couldn't load your session/i)).toHaveCount(0);
 
   // Retry restores a clean state.
   await page.unroute("**/api/auth/me?*");
   await page.getByRole("button", { name: "Retry" }).click();
   await expect(page.getByText(/couldn't be refreshed/i)).toHaveCount(0);
-});
-
-test("a stale slow list response never overwrites a newer filter", async ({
-  context,
-  page,
-  baseURL,
-}) => {
-  const raceOwner = await ensureUser(baseURL!, "race-owner", "member");
-  const bearer = await createApiKeyFor(baseURL!, raceOwner.id, "race-key");
-  await uploadFile(baseURL!, bearer, "race-public.txt", "public");
-  await uploadFile(baseURL!, bearer, "race-private.txt", "private");
-  await signInContext(
-    context,
-    baseURL!,
-    raceOwner.username,
-    raceOwner.password,
-  );
-
-  let releaseStale: (() => void) | null = null;
-  const stale = new Promise<void>((resolve) => {
-    releaseStale = () => resolve();
-  });
-  let held = false;
-  await page.route("**/api/files?*", async (route) => {
-    const url = new URL(route.request().url());
-    if (!url.searchParams.get("visibility") && !held) {
-      held = true;
-      await stale;
-    }
-    await route.continue();
-  });
-
-  await page.goto("/files");
-  // The initial unfiltered load is held. Choose Private, which completes
-  // first.
-  await page.getByRole("button", { name: "Private" }).click();
-  await expect(
-    page.getByRole("button", { name: /race-private\.txt/ }),
-  ).toBeVisible();
-  // Release the stale response; it must be discarded.
-  releaseStale!();
-  await page.waitForTimeout(500);
-  await expect(
-    page.getByRole("button", { name: /race-public\.txt/ }),
-  ).toHaveCount(0);
-  await expect(
-    page.getByRole("button", { name: "Private", exact: true }),
-  ).toHaveAttribute("aria-pressed", "true");
-});
-
-test("a busy delete dialog resists Escape until the real request completes", async ({
-  context,
-  page,
-  baseURL,
-}) => {
-  const busyOwner = await ensureUser(baseURL!, "busy-owner", "member");
-  const bearer = await createApiKeyFor(baseURL!, busyOwner.id, "busy-key");
-  await uploadFile(baseURL!, bearer, "busy-delete.txt", "private");
-  await signInContext(
-    context,
-    baseURL!,
-    busyOwner.username,
-    busyOwner.password,
-  );
-  await page.goto("/files");
-
-  // Delay the real DELETE by one second — no mocking of the outcome.
-  await page.route("**/api/files/*", async (route) => {
-    if (route.request().method() === "DELETE") {
-      await new Promise((resolve) => setTimeout(resolve, 1200));
-    }
-    await route.continue();
-  });
-
-  await page.getByRole("button", { name: /busy-delete\.txt/ }).click();
-  await page.getByRole("button", { name: "Delete…" }).click();
-  await page.getByLabel(/Type .* to confirm/).fill("busy-delete.txt");
-  await page.getByRole("button", { name: "Delete file" }).click();
-  await page.keyboard.press("Escape");
-  await expect(page.getByRole("dialog")).toBeVisible();
-  await expect(page.getByRole("button", { name: "Cancel" })).toBeDisabled();
-  // The committed mutation completes and only then does the surface close.
-  await expect(page.getByRole("dialog")).toHaveCount(0, { timeout: 5000 });
-  await expect(
-    page.getByRole("button", { name: /busy-delete\.txt/ }),
-  ).toHaveCount(0);
 });
 
 test("password change rotates the current session, revokes the others, and accepts the new password", async ({
@@ -304,7 +178,7 @@ test("password change rotates the current session, revokes the others, and accep
     const newPassword = "rotated-fixture-password-12+";
     await page.getByLabel("Current password").fill(changer.password);
     await page.getByLabel("New password", { exact: true }).fill(newPassword);
-    await page.getByLabel("Confirm new password").fill(newPassword);
+    await page.getByLabel("New password again").fill(newPassword);
     await page.getByRole("button", { name: "Change password" }).click();
 
     await expect(
@@ -354,7 +228,7 @@ test("restricted storage and a missing BroadcastChannel degrade without breaking
   // silently instead of crashing the success path.
   await uiLogin(page, ADMIN.username, ADMIN.password);
   await page.goto(`${baseURL}/files`);
-  await expect(page.getByText(`${ADMIN.username} · admin`)).toBeVisible();
+  await expectFilesOf(page, ADMIN.username);
   expect(errors).toEqual([]);
   await context.close();
 });

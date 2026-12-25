@@ -1,4 +1,5 @@
 import {
+  act,
   cleanup,
   render,
   screen,
@@ -9,6 +10,8 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, expect, test, vi } from "vitest";
 
 import { AuthProvider } from "@/lib/auth-context";
+import { publishSessionChange } from "@/lib/session-signal";
+import { ResponseCache, ResponseCacheContext } from "@/lib/response-cache";
 import { ApiKeysView } from "./ApiKeys";
 
 afterEach(() => {
@@ -21,7 +24,7 @@ afterEach(() => {
 const memberUser = {
   id: "u-member",
   username: "sam-ops",
-  role: "member",
+  role: "member" as const,
   active: true,
   created_at: "2026-06-30T08:00:00.000Z",
   updated_at: "2026-06-30T08:00:00.000Z",
@@ -122,25 +125,108 @@ test("an ambiguous revoke failure never claims the key is still active", async (
   expect(screen.queryByText(/still active/i)).toBeNull();
 });
 
-test("lists key metadata only — masked prefix and tail, explicit status words", async () => {
+const RETENTION =
+  "Revoked history may omit records older than 90 days or beyond 20 revoked keys per user.";
+
+test("lists only a key's masked prefix and tail, and folds revoked keys away", async () => {
   vi.stubGlobal("fetch", vi.fn(memberRoutes()));
   renderKeys();
   expect(
     await screen.findByRole("cell", { name: "ingest-pipeline" }),
   ).toBeTruthy();
   expect(screen.getByText("fsk_e5f6 ···· z9z9")).toBeTruthy();
-  expect(screen.getAllByText("active").length).toBeGreaterThan(0);
-  expect(
-    screen.getByRole("cell", { name: /revoked · Apr 2, 2026/ }),
-  ).toBeTruthy();
-  expect(
-    screen.getByText(
-      "Revoked history may omit records older than 90 days or beyond 20 revoked keys per user.",
-    ),
-  ).toBeTruthy();
+  expect(screen.queryByRole("cell", { name: "old-desktop" })).toBeNull();
+  expect(screen.queryByText(RETENTION)).toBeNull();
+
+  const fold = screen.getByRole("button", { name: "1 revoked" });
+  expect(fold.getAttribute("aria-expanded")).toBe("false");
+  await userEvent.click(fold);
+  expect(fold.getAttribute("aria-expanded")).toBe("true");
+  const row = screen.getByRole("cell", { name: "old-desktop" }).closest("tr")!;
+  expect(within(row).getByText(/^April 2/)).toBeTruthy();
+  const disclosure = screen.getAllByText(RETENTION);
+  expect(disclosure).toHaveLength(1);
+  expect(disclosure[0]!.closest("[aria-hidden]")).toBeNull();
   // Revoked rows keep no revoke action.
-  const revokeButtons = screen.getAllByRole("button", { name: /^Revoke/ });
-  expect(revokeButtons).toHaveLength(1);
+  expect(screen.getAllByRole("button", { name: /^Revoke/ })).toHaveLength(1);
+
+  await userEvent.click(fold);
+  expect(screen.queryByRole("cell", { name: "old-desktop" })).toBeNull();
+});
+
+test("a remembered answer shows at once, without asking again", async () => {
+  const fetchMock = vi.fn(memberRoutes());
+  vi.stubGlobal("fetch", fetchMock);
+  const cache = new ResponseCache(
+    { "/api/api-keys": { api_keys: [activeKey] } },
+    Date.now(),
+  );
+  render(
+    <AuthProvider
+      onUnauthenticated={vi.fn()}
+      initial={{
+        user: memberUser,
+        role: "member",
+        legacy_service_credential: false,
+      }}
+    >
+      <ResponseCacheContext.Provider value={cache}>
+        <ApiKeysView />
+      </ResponseCacheContext.Provider>
+    </AuthProvider>,
+  );
+  // No waiting: the rows are in the very first render.
+  expect(screen.getByRole("cell", { name: "ingest-pipeline" })).toBeTruthy();
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  expect(fetchMock).not.toHaveBeenCalled();
+});
+
+test("an old remembered answer stays up while a new one loads, even if that fails", async () => {
+  let release!: (response: Response) => void;
+  let loads = 0;
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(
+      memberRoutes({
+        keys: () => {
+          loads += 1;
+          return loads === 1
+            ? (new Promise<Response>((resolve) => {
+                release = resolve;
+              }) as unknown as Response)
+            : json(200, { api_keys: [{ ...activeKey, name: "renamed" }] });
+        },
+      }),
+    ),
+  );
+  const cache = new ResponseCache(
+    { "/api/api-keys": { api_keys: [activeKey] } },
+    Date.now() - 60_000,
+  );
+  render(
+    <AuthProvider
+      onUnauthenticated={vi.fn()}
+      initial={{
+        user: memberUser,
+        role: "member",
+        legacy_service_credential: false,
+      }}
+    >
+      <ResponseCacheContext.Provider value={cache}>
+        <ApiKeysView />
+      </ResponseCacheContext.Provider>
+    </AuthProvider>,
+  );
+  expect(screen.getByRole("cell", { name: "ingest-pipeline" })).toBeTruthy();
+  await waitFor(() => expect(loads).toBe(1));
+  release(json(500, { error: { code: "internal_error", message: "boom" } }));
+  expect(
+    await screen.findByText("Couldn't refresh, showing the last known keys."),
+  ).toBeTruthy();
+  expect(screen.getByRole("cell", { name: "ingest-pipeline" })).toBeTruthy();
+  await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+  expect(await screen.findByRole("cell", { name: "renamed" })).toBeTruthy();
+  expect(screen.queryByText(/Couldn't refresh/)).toBeNull();
 });
 
 test("empty state has one terse status and one New key action", async () => {
@@ -151,11 +237,6 @@ test("empty state has one terse status and one New key action", async () => {
   renderKeys();
   expect(await screen.findByText("No API keys")).toBeTruthy();
   expect(screen.getAllByRole("button", { name: "New key" })).toHaveLength(1);
-  const disclosure = screen.getAllByText(
-    "Revoked history may omit records older than 90 days or beyond 20 revoked keys per user.",
-  );
-  expect(disclosure).toHaveLength(1);
-  expect(disclosure[0]!.getAttribute("aria-hidden")).toBeNull();
   expect(screen.queryByText(/Keys let the fs CLI act as you/)).toBeNull();
 });
 
@@ -217,7 +298,7 @@ test("create shows the secret exactly once behind an explicit acknowledgement", 
 
   await userEvent.click(screen.getByRole("button", { name: "Copy" }));
   expect(writeText).toHaveBeenCalledWith("fsk_TESTSECRET-not-a-real-key");
-  expect(await screen.findByText("copied ✓")).toBeTruthy();
+  expect(await screen.findByText("Copied")).toBeTruthy();
 
   await userEvent.click(
     screen.getByRole("checkbox", { name: "I've stored this key" }),
@@ -339,7 +420,7 @@ test("acknowledgement cannot dismiss a delayed activation by Done or keyboard", 
   );
 
   const dialog = screen.getByRole("dialog", {
-    name: "Key created — mobile-runner",
+    name: "Key created: mobile-runner",
   });
   const done = within(dialog).getByRole("button", {
     name: "Done",
@@ -497,6 +578,38 @@ test.each([
     ).toBeTruthy();
   },
 );
+
+test("a lost create is never tried again as the next person", async () => {
+  let name = "sam-ops";
+  let lose!: (error: Error) => void;
+  const routes = memberRoutes();
+  const fetch = vi.fn((input: string, init?: RequestInit) => {
+    if (input === "/api/auth/me")
+      return Promise.resolve(
+        json(200, {
+          user: { ...memberUser, id: `u-${name}`, username: name },
+          legacy_service_credential: false,
+          role: "member",
+        }),
+      );
+    if (init?.method === "POST")
+      return new Promise<Response>((_, reject) => (lose = reject));
+    return routes(input, init);
+  });
+  vi.stubGlobal("fetch", fetch);
+  renderKeys();
+  await userEvent.click(await screen.findByRole("button", { name: "New key" }));
+  await userEvent.type(screen.getByLabelText("Name"), "laptop");
+  await userEvent.click(screen.getByRole("button", { name: "Create key" }));
+  // Someone else signs in on another tab, and then the connection drops.
+  name = "robin";
+  act(() => publishSessionChange());
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  lose(new TypeError("Failed to fetch"));
+  await act(() => new Promise((done) => setTimeout(done, 20)));
+  const sent = fetch.mock.calls.filter(([, init]) => init?.method === "POST");
+  expect(sent).toHaveLength(1);
+});
 
 test("a fully lost create (retry also fails) reports an unknown outcome honestly", async () => {
   vi.stubGlobal(
@@ -889,13 +1002,103 @@ test("admins load one paginated aggregate request with owner identity — no N+1
   expect(
     await screen.findByRole("cell", { name: "ingest-pipeline" }),
   ).toBeTruthy();
-  expect(screen.getByPlaceholderText("Search")).toBeTruthy();
   expect(screen.getByText("Owner")).toBeTruthy();
   expect(screen.getAllByText("sam-ops").length).toBeGreaterThan(0);
   expect(screen.queryByText("Legacy service token")).toBeNull();
   // Exactly one aggregate request; never /api/users plus per-user calls.
   expect(requests).toHaveLength(1);
   expect(requests[0]).toContain("scope=all");
+});
+
+test("an admin with nobody else's keys sees no owner column or filter", async () => {
+  const admin = { ...memberUser, role: "admin" };
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (input: string) =>
+      input === "/api/auth/me"
+        ? json(200, {
+            user: admin,
+            legacy_service_credential: false,
+            role: "admin",
+          })
+        : json(200, {
+            api_keys: [{ ...activeKey, owner_username: admin.username }],
+            next_cursor: null,
+          }),
+    ),
+  );
+  renderKeys();
+  await screen.findByRole("cell", { name: "ingest-pipeline" });
+  expect(screen.queryByText("Owner")).toBeNull();
+  expect(screen.queryByRole("button", { name: "Mine" })).toBeNull();
+});
+
+const ALL_KEYS = "/api/api-keys?scope=all&limit=100";
+
+/** An admin with one key of their own and one of someone else's. */
+function renderAdminKeys(fetchMock: (input: string) => Promise<Response>) {
+  const own = { ...activeKey, id: "k-own", name: "my-laptop" };
+  const other = { ...activeKey, user_id: "u-other", name: "their-laptop" };
+  vi.stubGlobal("fetch", vi.fn(fetchMock));
+  const cache = new ResponseCache(
+    {
+      [ALL_KEYS]: {
+        api_keys: [
+          { ...own, owner_username: memberUser.username },
+          { ...other, owner_username: "someone-else" },
+        ],
+        next_cursor: null,
+      },
+    },
+    Date.now(),
+  );
+  render(
+    <AuthProvider
+      onUnauthenticated={vi.fn()}
+      initial={{
+        user: { ...memberUser, role: "admin" },
+        role: "admin",
+        legacy_service_credential: false,
+      }}
+    >
+      <ResponseCacheContext.Provider value={cache}>
+        <ApiKeysView />
+      </ResponseCacheContext.Provider>
+    </AuthProvider>,
+  );
+  return own;
+}
+
+test("Mine never shows anybody else's keys, not even while it loads", async () => {
+  renderAdminKeys(() => new Promise<Response>(() => {}));
+  expect(screen.getByRole("cell", { name: "their-laptop" })).toBeTruthy();
+  await userEvent.click(screen.getByRole("button", { name: "Mine" }));
+  expect(screen.getByRole("cell", { name: "my-laptop" })).toBeTruthy();
+  expect(screen.queryByRole("cell", { name: "their-laptop" })).toBeNull();
+});
+
+test("a key revoked under Everyone is not still live under Mine", async () => {
+  let revoked = false;
+  const own = renderAdminKeys(async (input) => {
+    if (input === "/api/api-keys/k-own") {
+      revoked = true;
+      return new Response(null, { status: 204 });
+    }
+    const mine = {
+      ...own,
+      revoked_at: revoked ? "2026-08-01T10:00:00.000Z" : null,
+    };
+    return json(200, { api_keys: [mine], next_cursor: null });
+  });
+  // Both lists are now remembered, and recent enough not to be asked again.
+  await userEvent.click(screen.getByRole("button", { name: "Mine" }));
+  await userEvent.click(screen.getByRole("button", { name: "Everyone" }));
+  await userEvent.click(screen.getByRole("button", { name: /my-laptop$/ }));
+  await userEvent.click(screen.getByRole("button", { name: "Revoke key" }));
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  await userEvent.click(screen.getByRole("button", { name: "Mine" }));
+  expect(await screen.findByRole("button", { name: "1 revoked" })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: /my-laptop$/ })).toBeNull();
 });
 
 test("the admin aggregate view pages through next cursors server-side", async () => {
@@ -934,13 +1137,14 @@ test("the admin aggregate view pages through next cursors server-side", async ()
   );
   renderKeys();
   await screen.findByRole("cell", { name: "ingest-pipeline" });
-  const next = screen.getByRole("button", { name: /next/ });
-  await userEvent.click(next);
+  await userEvent.click(screen.getByRole("button", { name: "Next" }));
+  expect(await screen.findByText("No active keys on this page")).toBeTruthy();
+  await userEvent.click(screen.getByRole("button", { name: "1 revoked" }));
   expect(await screen.findByRole("cell", { name: "old-desktop" })).toBeTruthy();
   expect(screen.getByText("later-owner")).toBeTruthy();
   expect(screen.queryByRole("cell", { name: "ingest-pipeline" })).toBeNull();
   // And back.
-  await userEvent.click(screen.getByRole("button", { name: /prev/ }));
+  await userEvent.click(screen.getByRole("button", { name: "Previous" }));
   expect(
     await screen.findByRole("cell", { name: "ingest-pipeline" }),
   ).toBeTruthy();
@@ -987,14 +1191,9 @@ test("a valid past-the-end key cursor shows truthful recovery and restores page 
   await screen.findByRole("button", { name: "Back to first page" });
   const status = screen.getByRole("status");
   expect(status.textContent?.replace(/\s+/gu, " ").trim()).toBe(
-    "This page is empty — 14 keys total · 9 active · 1 pending.",
+    "This page is empty. 14 keys total · 9 active · 1 pending",
   );
   expect(screen.queryByText("No API keys")).toBeNull();
-  expect(
-    screen.getByText(
-      "Revoked history may omit records older than 90 days or beyond 20 revoked keys per user.",
-    ),
-  ).toBeTruthy();
 
   await userEvent.click(
     screen.getByRole("button", { name: "Back to first page" }),
@@ -1040,11 +1239,13 @@ test("admin aggregate search is sent to the server debounced, not filtered per p
               },
             ],
             next_cursor: null,
+            totals: { total: 40, active: 40, pending: 0 },
           });
         }
         return json(200, {
           api_keys: [{ ...activeKey, owner_username: "sam-ops" }],
           next_cursor: "cursor-2",
+          totals: { total: 40, active: 40, pending: 0 },
         });
       }
       throw new Error(`unexpected ${method} ${input}`);
@@ -1098,6 +1299,7 @@ test("a stale slow search response never overwrites the newest query", async () 
               { ...activeKey, id: "k-stale", name: "stale-alpha-key" },
             ].map((key) => ({ ...key, owner_username: "sam-ops" })),
             next_cursor: null,
+            totals: { total: 40, active: 40, pending: 0 },
           });
         }
         if (q === "alpha-two") {
@@ -1106,11 +1308,13 @@ test("a stale slow search response never overwrites the newest query", async () 
               (key) => ({ ...key, owner_username: "sam-ops" }),
             ),
             next_cursor: null,
+            totals: { total: 40, active: 40, pending: 0 },
           });
         }
         return json(200, {
           api_keys: [{ ...activeKey, owner_username: "sam-ops" }],
           next_cursor: null,
+          totals: { total: 40, active: 40, pending: 0 },
         });
       }
       throw new Error(`unexpected ${method} ${input}`);
@@ -1137,25 +1341,45 @@ test("a stale slow search response never overwrites the newest query", async () 
   expect(screen.getByRole("cell", { name: "newest-key" })).toBeTruthy();
 });
 
-test("member search filters the complete list client-side without false empties", async () => {
+const manyKeys = Array.from({ length: 10 }, (_, index) => ({
+  ...revokedKey,
+  id: `k-many-${index}`,
+  name: `retired-${index}`,
+}));
+
+test("a short list has no search box", async () => {
   vi.stubGlobal("fetch", vi.fn(memberRoutes()));
   renderKeys();
   await screen.findByRole("cell", { name: "ingest-pipeline" });
+  expect(screen.queryByRole("searchbox")).toBeNull();
+});
+
+test("member search filters the complete list client-side without false empties", async () => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(
+      memberRoutes({
+        keys: () =>
+          json(200, { api_keys: [activeKey, revokedKey, ...manyKeys] }),
+      }),
+    ),
+  );
+  renderKeys();
+  await screen.findByRole("cell", { name: "ingest-pipeline" });
+  // A match among revoked keys opens the fold it is in.
   await userEvent.type(screen.getByLabelText(/search/i), "old-desk");
   expect(await screen.findByRole("cell", { name: "old-desktop" })).toBeTruthy();
   expect(screen.queryByRole("cell", { name: "ingest-pipeline" })).toBeNull();
+  // And the fold still closes when it is clicked.
+  await userEvent.click(screen.getByRole("button", { name: "1 revoked" }));
+  expect(screen.queryByRole("cell", { name: "old-desktop" })).toBeNull();
   // The member list is complete (unpaginated), so this empty claim is
   // truthful.
   await userEvent.clear(screen.getByLabelText(/search/i));
   await userEvent.type(screen.getByLabelText(/search/i), "no-such-key");
   expect(
-    await screen.findByText("no keys match the current filters"),
+    await screen.findByText("No keys match the current filters"),
   ).toBeTruthy();
-  const disclosure = screen.getAllByText(
-    "Revoked history may omit records older than 90 days or beyond 20 revoked keys per user.",
-  );
-  expect(disclosure).toHaveLength(1);
-  expect(disclosure[0]!.getAttribute("aria-hidden")).toBeNull();
 });
 
 test("admin scope initializes from and writes to the URL, sanitized", async () => {
@@ -1199,8 +1423,8 @@ test("admin scope initializes from and writes to the URL, sanitized", async () =
     screen.getByRole("button", { name: "Mine" }).getAttribute("aria-pressed"),
   ).toBe("true");
   expect(requests[0]).not.toContain("scope=all");
-  // Switching back to All users drops the param (default) and refetches.
-  await userEvent.click(screen.getByRole("button", { name: "All users" }));
+  // Switching back to Everyone drops the param (default) and refetches.
+  await userEvent.click(screen.getByRole("button", { name: "Everyone" }));
   await waitFor(() =>
     expect(window.location.search).not.toContain("scope=mine"),
   );
@@ -1265,12 +1489,10 @@ test("an interrupted show-once pending flow restores a truthful reconcile dialog
   const dialog = await screen.findByRole("dialog", {
     name: /Pending key half-created/,
   });
-  // Truthful: the secret is unavailable; cancel and activate remain offered.
-  expect(dialog.textContent).toMatch(/secret unavailable/i);
+  // Truthful: the key cannot sign in yet; cancel and activate stay offered.
+  expect(dialog.textContent).toMatch(/pending keys cannot sign in/i);
   expect(screen.getByRole("button", { name: "Cancel key" })).toBeTruthy();
-  await userEvent.click(
-    screen.getByRole("button", { name: /Activate — I stored it/ }),
-  );
+  await userEvent.click(screen.getByRole("button", { name: "Activate" }));
   await waitFor(() => expect(activations).toHaveLength(1));
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   await waitFor(() => expect(window.location.search).not.toContain("pend="));
@@ -1322,16 +1544,12 @@ test("a definitive reconcile rejection removes activation retry and keeps cancel
   );
   renderKeys();
   await screen.findByRole("dialog", { name: /Pending key capped-pending/ });
-  await userEvent.click(
-    screen.getByRole("button", { name: /Activate — I stored it/ }),
-  );
+  await userEvent.click(screen.getByRole("button", { name: "Activate" }));
 
   expect(
     await screen.findByText("A user can have at most 10 active API keys."),
   ).toBeTruthy();
-  expect(
-    screen.queryByRole("button", { name: /Activate — I stored it/ }),
-  ).toBeNull();
+  expect(screen.queryByRole("button", { name: "Activate" })).toBeNull();
   expect(screen.getByRole("button", { name: "Cancel key" })).toBeTruthy();
 });
 
@@ -1437,7 +1655,7 @@ test("aggregate search, cursor, and history initialize from and write to the URL
     "pipe",
   );
   // Backward navigation survives restoration.
-  const prev = screen.getByRole("button", { name: /prev/ });
+  const prev = screen.getByRole("button", { name: "Previous" });
   expect((prev as HTMLButtonElement).disabled).toBe(false);
   await userEvent.click(prev);
   await screen.findByRole("cell", { name: "ingest-pipeline" });

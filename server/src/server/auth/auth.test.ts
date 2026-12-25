@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { readdirSync } from "node:fs";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -8,12 +9,16 @@ import { describe, it } from "node:test";
 import {
   createClient,
   type Client,
+  type InStatement,
   type TransactionMode,
 } from "@libsql/client";
 
 import { loadConfig } from "../files/config";
 import { AppError } from "../files/errors";
-import { runDatabaseWrite } from "../database/write-transaction";
+import {
+  DATABASE_WRITE_MAX_PENDING,
+  runDatabaseWrite,
+} from "../database/write-transaction";
 import {
   AuthRepository,
   API_KEY_IDEMPOTENCY_RETENTION_MS,
@@ -42,6 +47,10 @@ const ADMIN_CREDENTIAL = credentialFixture("admin");
 const MEMBER_CREDENTIAL = credentialFixture("member");
 const SECOND_ADMIN_CREDENTIAL = credentialFixture("second-admin");
 const OTHER_CREDENTIAL = credentialFixture("other");
+
+function sqlOf(statement: InStatement): string {
+  return typeof statement === "string" ? statement : statement.sql;
+}
 
 describe("password security", () => {
   it("normalizes usernames and enforces a 12-character password minimum", async () => {
@@ -5503,6 +5512,258 @@ describe("user repository", () => {
           { slide: true },
         ),
         null,
+      );
+    } finally {
+      await repository.close();
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it("records session activity at most once a minute without shortening use", async () => {
+    const directory = await mkdtemp(
+      path.join(os.tmpdir(), "fs-auth-session-touch-test-"),
+    );
+    const repository = await AuthRepository.create(
+      `file:${path.join(directory, "auth.db")}`,
+    );
+    try {
+      const user = await repository.bootstrapAdmin({
+        username: "touch.admin",
+        password: ADMIN_CREDENTIAL,
+      });
+      const start = new Date("2026-01-01T00:00:00.000Z");
+      const at = (seconds: number) =>
+        new Date(start.getTime() + seconds * 1000);
+      const { token } = await repository.createSession(user.id, start);
+      const seen = async () =>
+        (await repository.sessionInfo(token, start))?.lastSeenAt;
+
+      assert.equal(
+        (await repository.resolveSession(token, at(59)))?.id,
+        user.id,
+      );
+      assert.equal(await seen(), start.toISOString());
+      assert.equal(
+        (await repository.resolveSession(token, at(60)))?.id,
+        user.id,
+      );
+      assert.equal(await seen(), at(60).toISOString());
+
+      // A session ended elsewhere stops at once, recorded activity or not.
+      await repository.revokeSession(token, at(61));
+      assert.equal(await repository.resolveSession(token, at(62)), null);
+    } finally {
+      await repository.close();
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it("records activity once however many requests arrive together", async () => {
+    const directory = await mkdtemp(
+      path.join(os.tmpdir(), "fs-auth-activity-test-"),
+    );
+    const repository = await AuthRepository.create(
+      `file:${path.join(directory, "auth.db")}`,
+    );
+    try {
+      const user = await repository.bootstrapAdmin({
+        username: "burst.admin",
+        password: ADMIN_CREDENTIAL,
+      });
+      const key = await repository.createApiKey(user.id, "build");
+      const start = Date.now();
+      const { token } = await repository.createSession(
+        user.id,
+        new Date(start),
+      );
+      const { client } = repository as unknown as { client: Client };
+      const execute = client.execute.bind(client);
+      const written: string[] = [];
+      client.execute = ((statement: InStatement) => {
+        const change = /^UPDATE (\w+)/u.exec(sqlOf(statement));
+        if (change) written.push(change[1]!);
+        return execute(statement);
+      }) as Client["execute"];
+      for (const minutes of [2, 4]) {
+        const now = new Date(start + minutes * 60_000);
+        const seen = await Promise.all(
+          Array.from({ length: 40 }, (_, index) =>
+            index % 2 === 0
+              ? repository.resolveSession(token, now)
+              : repository.resolveApiKey(key.secret, now),
+          ),
+        );
+        assert.ok(seen.every((each) => each?.id === user.id));
+        assert.deepEqual(written.sort(), ["api_keys", "sessions"]);
+        written.length = 0;
+      }
+    } finally {
+      await repository.close();
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it("tries again to record activity when a write failed", async () => {
+    const directory = await mkdtemp(
+      path.join(os.tmpdir(), "fs-auth-activity-retry-test-"),
+    );
+    const repository = await AuthRepository.create(
+      `file:${path.join(directory, "auth.db")}`,
+    );
+    try {
+      const user = await repository.bootstrapAdmin({
+        username: "retry.admin",
+        password: ADMIN_CREDENTIAL,
+      });
+      const key = await repository.createApiKey(user.id, "build");
+      const start = Date.now();
+      const at = (seconds: number) => new Date(start + seconds * 1000);
+      const { token } = await repository.createSession(user.id, at(0));
+      const { client } = repository as unknown as { client: Client };
+      const execute = client.execute.bind(client);
+      let broken = true;
+      client.execute = (async (statement: InStatement) => {
+        if (broken && /^UPDATE (?:sessions|api_keys)/u.test(sqlOf(statement)))
+          throw new Error("disk trouble");
+        return execute(statement);
+      }) as Client["execute"];
+      const use = [
+        (now: Date) => repository.resolveSession(token, now),
+        (now: Date) => repository.resolveApiKey(key.secret, now),
+      ];
+      for (const resolve of use)
+        await assert.rejects(resolve(at(120)), /disk trouble/u);
+      broken = false;
+      for (const resolve of use)
+        assert.equal((await resolve(at(125)))?.id, user.id);
+      const session = await repository.sessionInfo(token, at(125));
+      assert.equal(session?.lastSeenAt, at(125).toISOString());
+      const [listed] = await repository.listApiKeys(user.id, at(125));
+      assert.equal(listed?.lastUsedAt, at(125).toISOString());
+    } finally {
+      await repository.close();
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it("lets people in while too much else is waiting to be written", async () => {
+    const directory = await mkdtemp(
+      path.join(os.tmpdir(), "fs-auth-activity-busy-test-"),
+    );
+    const url = `file:${path.join(directory, "auth.db")}`;
+    const repository = await AuthRepository.create(url);
+    try {
+      const user = await repository.bootstrapAdmin({
+        username: "busy.admin",
+        password: ADMIN_CREDENTIAL,
+      });
+      const key = await repository.createApiKey(user.id, "build");
+      const { token } = await repository.createSession(user.id);
+      const later = new Date(Date.now() + 120_000);
+      let finish!: () => void;
+      const writes = [
+        runDatabaseWrite(
+          url,
+          () => new Promise<void>((done) => (finish = done)),
+        ),
+        ...Array.from({ length: DATABASE_WRITE_MAX_PENDING }, () =>
+          runDatabaseWrite(url, async () => undefined),
+        ),
+      ];
+      const seen = await Promise.all([
+        repository.resolveSession(token, later),
+        repository.resolveApiKey(key.secret, later),
+      ]);
+      assert.deepEqual(
+        seen.map((each) => each?.id),
+        [user.id, user.id],
+      );
+      finish();
+      await Promise.all(writes);
+      await repository.resolveSession(token, later);
+      assert.equal(
+        (await repository.sessionInfo(token, later))?.lastSeenAt,
+        later.toISOString(),
+        "written down by the next request",
+      );
+    } finally {
+      await repository.close();
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it("answers with the role someone has after waiting to record activity", async () => {
+    const directory = await mkdtemp(
+      path.join(os.tmpdir(), "fs-auth-key-role-test-"),
+    );
+    const repository = await AuthRepository.create(
+      `file:${path.join(directory, "auth.db")}`,
+    );
+    try {
+      const admin = await repository.bootstrapAdmin({
+        username: "role.admin",
+        password: ADMIN_CREDENTIAL,
+      });
+      const other = await repository.createUser({
+        username: "role.other",
+        password: OTHER_CREDENTIAL,
+        role: "admin",
+      });
+      const key = await repository.createApiKey(other.id, "build");
+      const { client } = repository as unknown as { client: Client };
+      const execute = client.execute.bind(client);
+      let between: (() => Promise<unknown>) | null = null;
+      client.execute = (async (statement: InStatement) => {
+        const change = between;
+        if (change && sqlOf(statement).startsWith("UPDATE api_keys")) {
+          between = null;
+          await change();
+        }
+        return execute(statement);
+      }) as Client["execute"];
+      const start = Date.now();
+      const resolve = (minutes: number) =>
+        repository.resolveApiKey(
+          key.secret,
+          new Date(start + minutes * 60_000),
+        );
+      assert.equal((await resolve(2))?.role, "admin");
+      between = () => repository.setRole(other.id, "member", admin.id);
+      assert.equal((await resolve(4))?.role, "member");
+      between = () => repository.setActive(other.id, false, admin.id);
+      assert.equal(await resolve(6), null);
+    } finally {
+      await repository.close();
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it("checks API keys without piling up database connections", async () => {
+    const directory = await mkdtemp(
+      path.join(os.tmpdir(), "fs-auth-key-handles-test-"),
+    );
+    const repository = await AuthRepository.create(
+      `file:${path.join(directory, "auth.db")}`,
+    );
+    try {
+      const user = await repository.bootstrapAdmin({
+        username: "handles.admin",
+        password: ADMIN_CREDENTIAL,
+      });
+      const key = await repository.createApiKey(user.id, "build");
+      const start = Date.now() + 1_000;
+      const openHandles = () => readdirSync("/dev/fd").length;
+      await repository.resolveApiKey(key.secret, new Date(start));
+      const before = openHandles();
+      for (let index = 1; index <= 60; index += 1) {
+        // Past the recording interval every time, so each one also writes.
+        const now = new Date(start + index * 61_000);
+        const resolved = await repository.resolveApiKey(key.secret, now);
+        assert.equal(resolved?.id, user.id);
+      }
+      assert.ok(
+        openHandles() - before < 10,
+        `${openHandles() - before} handles left open`,
       );
     } finally {
       await repository.close();

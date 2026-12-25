@@ -1,5 +1,7 @@
 import { expect, test } from "@playwright/test";
 
+import { fileItem, seedLibrary, signInContext } from "./helpers";
+
 // P1-1 regression: the committed `npm run build && npm start` pair must
 // serve a complete app — HTML, JS, CSS, and public assets — from the
 // standalone output alone. /healthz passing is NOT sufficient.
@@ -18,6 +20,10 @@ test("login HTML references assets that all load with correct types", async ({
     ...html.matchAll(/href="(\/_next\/[^"]+\.css[^"]*)"/gu),
   ].map((match) => match[1]!);
   expect(scriptSources.length).toBeGreaterThan(0);
+  // Styles arrive with the page or in a file of their own, but they arrive.
+  expect(styleSheets.length > 0 || /<style[^>]*>[^<]{500}/u.test(html)).toBe(
+    true,
+  );
 
   for (const source of scriptSources) {
     const asset = await request.get(source);
@@ -38,14 +44,42 @@ test("public assets are served from the standalone output", async ({
   expect(favicon.status()).toBe(200);
 });
 
-test("the login page actually executes its JavaScript and renders the form", async ({
+test("the login form is in the page itself and its script takes over", async ({
+  browser,
   page,
 }) => {
+  const plain = await browser.newContext({ javaScriptEnabled: false });
+  const unscripted = await plain.newPage();
+  await unscripted.goto("/login");
+  await expect(unscripted.getByLabel("Username")).toBeVisible();
+  await expect(
+    unscripted.getByRole("button", { name: "Sign in" }),
+  ).toBeVisible();
+  await plain.close();
+
+  // Only the script says what went wrong without leaving the page.
   await page.goto("/login");
-  // A blank shell would leave the body empty; the interactive form only
-  // appears when the bundle executes.
-  await expect(page.getByLabel("Username")).toBeVisible();
-  await expect(page.getByRole("button", { name: "Sign in" })).toBeVisible();
-  const bodyText = await page.locator("body").innerText();
-  expect(bodyText).toContain("fs-server");
+  await page.getByLabel("Username").fill("nobody-here");
+  await page.getByLabel("Password").fill("a wrong password 123");
+  await page.getByRole("button", { name: "Sign in" }).click();
+  await expect(
+    page.getByText("Username or password is incorrect."),
+  ).toBeVisible();
+  await expect(page).toHaveURL(/\/login$/u);
+});
+
+test("the files page is readable before any script has run", async ({
+  browser,
+  baseURL,
+}) => {
+  const { user } = await seedLibrary(baseURL!, "unscripted-owner", [
+    { name: "first-paint.txt" },
+  ]);
+  const plain = await browser.newContext({ javaScriptEnabled: false });
+  await signInContext(plain, baseURL!, user.username, user.password);
+  const page = await plain.newPage();
+  await page.goto("/files");
+  await expect(fileItem(page, "first-paint.txt")).toBeVisible();
+  await expect(page.getByRole("heading", { name: "My files" })).toBeVisible();
+  await plain.close();
 });
