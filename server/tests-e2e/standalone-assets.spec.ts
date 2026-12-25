@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 
-import { fileItem, seedLibrary, signInContext } from "./helpers";
+import { ADMIN, fileItem, seedLibrary, signInContext } from "./helpers";
 
 // P1-1 regression: the committed `npm run build && npm start` pair must
 // serve a complete app — HTML, JS, CSS, and public assets — from the
@@ -40,8 +40,39 @@ test("login HTML references assets that all load with correct types", async ({
 test("public assets are served from the standalone output", async ({
   request,
 }) => {
-  const favicon = await request.get("/favicon.ico");
-  expect(favicon.status()).toBe(200);
+  const page = await (await request.get("/login")).text();
+  const icons = [
+    ...page.matchAll(/<link rel="(?:apple-touch-)?icon" href="([^"]+)"/gu),
+  ].map(([, address]) => address!);
+  expect(icons).toEqual(["/favicon.ico", "/icon.svg", "/apple-touch-icon.png"]);
+  for (const address of icons) {
+    const icon = await request.get(address);
+    expect(icon.status(), address).toBe(200);
+    expect(icon.headers()["content-type"], address).toContain("image/");
+  }
+});
+
+test("the tab says which page it is", async ({ browser, baseURL }) => {
+  const context = await browser.newContext({ baseURL });
+  const page = await context.newPage();
+  await page.goto("/login");
+  await expect(page).toHaveTitle("Sign in");
+  await signInContext(context, baseURL!, ADMIN.username, ADMIN.password);
+  for (const [address, title] of [
+    ["/files", "Files"],
+    ["/tags", "Tags"],
+    ["/account", "Account"],
+    ["/keys", "API keys"],
+    ["/users", "People"],
+    ["/system", "Storage"],
+  ] as const) {
+    // As sent, and again once the page runs.
+    const sent = await (await context.request.get(address)).text();
+    expect(sent, address).toContain(`<title>${title}</title>`);
+    await page.goto(address);
+    await expect(page).toHaveTitle(title);
+  }
+  await context.close();
 });
 
 test("the login form is in the page itself and its script takes over", async ({
@@ -80,6 +111,6 @@ test("the files page is readable before any script has run", async ({
   const page = await plain.newPage();
   await page.goto("/files");
   await expect(fileItem(page, "first-paint.txt")).toBeVisible();
-  await expect(page.getByRole("heading", { name: "My files" })).toBeVisible();
+  await expect(page.getByRole("heading", { level: 2 })).toHaveText("Untagged");
   await plain.close();
 });

@@ -9,7 +9,7 @@ import {
   publishSessionChange,
   SESSION_VERSION_KEY,
 } from "@/lib/session-signal";
-import { SettingsSide } from "@/ui/ConsoleShell";
+import { SettingsFrame } from "@/ui/ConsoleShell";
 
 afterEach(() => {
   cleanup();
@@ -52,12 +52,7 @@ function Signed() {
   return (
     <>
       <p>signed in as {user.username}</p>
-      <SettingsSide
-        active="account"
-        filesHref="/files"
-        open={false}
-        onClose={() => undefined}
-      />
+      <SettingsFrame active="account">{null}</SettingsFrame>
     </>
   );
 }

@@ -100,6 +100,10 @@ test("a slow answer to an earlier search never replaces a newer one", async ({
   baseURL,
 }) => {
   await signInContext(context, baseURL!, searcher.username, searcher.password);
+  // As with more files than are ever sent at once.
+  await page.route("**/api/library", (route) =>
+    route.fulfill({ json: { v: 1, complete: false } }),
+  );
   await page.goto("/files?kind=image");
   await expect(
     page.getByRole("heading", { name: "No files match" }),

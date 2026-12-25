@@ -2,6 +2,7 @@ import { expect, test } from "@playwright/test";
 
 import {
   ADMIN,
+  details,
   fileRecord,
   LEGACY_TOKEN,
   signInContext,
@@ -38,13 +39,14 @@ test("a lost answer to an access change is settled by the record itself", async 
 
   // Never reached the server, which nobody here can know: back to how it was,
   // and neither outcome is promised.
-  const opened = viewer(page, "ambig-visibility.txt");
+  await expect(viewer(page, "ambig-visibility.txt")).toBeVisible();
+  const opened = await details(page);
   const signedIn = opened.getByRole("radio", { name: "Signed in" });
   await signedIn.click();
   await expect(
     page.getByText("No confirmation. The change may or may not be saved."),
   ).toBeVisible();
-  await expect(opened.getByRole("radio", { name: "Private" })).toBeChecked();
+  await expect(opened.getByRole("radio", { name: "Only you" })).toBeChecked();
   await expect(page.getByText(/nothing was changed/iu)).toHaveCount(0);
   expect((await fileRecord(baseURL!, id))?.visibility).toBe("private");
   // The message leaves by itself, so the next one can't be mistaken for it.
@@ -63,5 +65,6 @@ test("a lost answer to an access change is settled by the record itself", async 
   await expect(signedIn).toBeChecked();
   await expect(page.getByText(/may or may not be saved/u)).toHaveCount(0);
   await page.reload();
+  await details(page);
   await expect(signedIn).toBeChecked();
 });

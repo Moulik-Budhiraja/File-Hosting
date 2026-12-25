@@ -45,8 +45,14 @@ export interface FileMetadata {
   archive: "tar.gz" | null;
   created_at: string;
   updated_at: string;
-  /** Size of the largest stored copy. Null when there is none (yet). */
-  stored_image?: { width: number; height: number } | null;
+  /** Size of the largest stored copy. Null when there is none (yet). The
+   * version goes in a picture's address as `?v=`, which lets a signed-in
+   * browser keep it. It changes whenever the stored copies are made again. */
+  stored_image?: { width: number; height: number; version?: string } | null;
+  /** Average colour of the picture, as #rrggbb. */
+  color?: string | null;
+  /** Seconds, for a video or sound whose length could be read. */
+  duration?: number | null;
   /** Pixel size of the original image. Only on a single file's record. */
   dimensions?: { width: number; height: number } | null;
 }
@@ -70,6 +76,45 @@ export interface FilePage {
   items: FileMetadata[];
   next_cursor: string | null;
 }
+
+/** The answer of /api/library. Each list under `files` has one entry per file,
+ * newest first. `complete` is false when there are too many to send. */
+export type LibraryResponse =
+  | { v: 1; complete: false }
+  | {
+      v: 1;
+      complete: true;
+      tags: string[];
+      types: string[];
+      owners: string[];
+      files: {
+        id: string[];
+        name: string[];
+        size: number[];
+        /** Position in `types`. */
+        type: number[];
+        /** Position in `owners`, or -1. */
+        owner: number[];
+        /** 0 public, 1 protected, 2 private. */
+        access: number[];
+        /** 1 for a .tar.gz of a folder. */
+        archive: number[];
+        /** Milliseconds since 1970. */
+        created: number[];
+        updated: number[];
+        /** Positions in `tags`. */
+        tags: number[][];
+        /** Size of the largest stored copy, or 0. */
+        width: number[];
+        height: number[];
+        /** Its version, or "". */
+        version: string[];
+        /** 0xRRGGBB, or -1. */
+        color: number[];
+        /** Milliseconds, or -1. */
+        duration: number[];
+      };
+    };
 
 export interface MeResponse {
   user: PublicUser | null;

@@ -27,10 +27,9 @@ export function useClosedNames(
           ? { start, room: start.clientWidth }
           : [],
       );
-      if (!cut[0]) return;
-      const style = getComputedStyle(cut[0].start);
-      context.font = `${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
       for (const { start, room } of cut) {
+        const style = getComputedStyle(start);
+        context.font = `${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
         const text = charactersOf(start.textContent ?? "");
         let used = 0;
         for (let length = text.length - 1; length > 0; length -= 1) {

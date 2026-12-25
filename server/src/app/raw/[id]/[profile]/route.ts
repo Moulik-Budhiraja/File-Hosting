@@ -7,7 +7,7 @@ import {
 } from "@/server/files/image-derivative-contract";
 import { isAnimatedPng } from "@/server/files/preview";
 import { parseRangeHeader } from "@/server/files/range";
-import { getViewableFile } from "@/server/files/request";
+import { getViewableFile, pictureCaching } from "@/server/files/request";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -33,11 +33,17 @@ async function respond(
     const derivative = await service.getDerivative(file.id, profile);
     if (!derivative) throw notFound();
     // The stored copy only has the first frame of a picture that moves.
-    if (profile === "standard" && (await isAnimatedPng(service, file)))
+    if (profile === "standard" && (await isAnimatedPng(service, file))) {
+      const version = new URL(request.url).searchParams.get("v");
+      const query = version ? `?v=${encodeURIComponent(version)}` : "";
       return new Response(null, {
         status: 302,
-        headers: { location: `/raw/${file.id}`, "cache-control": "no-store" },
+        headers: {
+          location: `/raw/${file.id}${query}`,
+          "cache-control": "no-store",
+        },
       });
+    }
     const bytes = await service.readDerivativeObject(derivative).catch(() => {
       throw notFound();
     });
@@ -45,9 +51,17 @@ async function respond(
     const etag = `"sha256-${derivative.sha256}"`;
     const lastModified = new Date(derivative.createdAt);
     const precondition = evaluatePreconditions(request, etag, lastModified);
+    const caching = await pictureCaching(
+      request,
+      service,
+      derivative.storageKey,
+    );
     const conditionalHeaders = new Headers({
+      // A picture confirmed as unchanged stays kept. A refusal is not a picture.
+      ...(precondition.status === 412
+        ? { "cache-control": "no-store" }
+        : caching),
       "accept-ranges": "bytes",
-      "cache-control": "no-store",
       etag,
       "last-modified": lastModified.toUTCString(),
       "x-content-type-options": "nosniff",
@@ -64,8 +78,8 @@ async function respond(
     );
     const contentLength = range ? range.end - range.start + 1 : derivative.size;
     const headers = new Headers({
+      ...caching,
       "accept-ranges": "bytes",
-      "cache-control": "no-store",
       "content-length": String(contentLength),
       "x-file-length": String(contentLength),
       "content-security-policy":

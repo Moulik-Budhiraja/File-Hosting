@@ -63,6 +63,20 @@ function place(menu: HTMLElement, anchor: MenuAnchor): void {
 const ITEMS =
   'input, a[href], [role^="menuitem"]:not([disabled]), [role="option"]:not([disabled])';
 
+/** Tab goes round inside a panel, as it does in a dialog. */
+function stayInside(panel: HTMLElement, event: React.KeyboardEvent): void {
+  const stops = Array.from(
+    panel.querySelectorAll<HTMLElement>("button, input, a[href]"),
+  ).filter((each) => each.tabIndex >= 0 && each.offsetParent !== null);
+  const first = stops[0];
+  const last = stops.at(-1);
+  const now = document.activeElement;
+  if (event.shiftKey ? now === first || now === panel : now === last) {
+    event.preventDefault();
+    (event.shiftKey ? last : first)?.focus();
+  }
+}
+
 export function Menu({
   label,
   anchor,
@@ -90,7 +104,10 @@ export function Menu({
   useLayoutEffect(() => {
     const previous = document.activeElement as HTMLElement | null;
     const menu = ref.current;
-    (menu?.querySelector<HTMLElement>("input") ?? menu)?.focus();
+    const field = menu?.classList.contains("menu-panel")
+      ? null
+      : menu?.querySelector<HTMLElement>("input");
+    (field ?? menu)?.focus();
     return () => {
       // Leave focus alone when closing already moved it somewhere useful.
       if (
@@ -101,24 +118,47 @@ export function Menu({
     };
   }, []);
 
+  const ground = useRef<HTMLDivElement>(null);
   useEffect(() => {
+    const isOutside = (target: EventTarget | null) =>
+      !ref.current?.contains(target as Node);
     const onPointerDown = (event: PointerEvent) => {
-      if (!ref.current?.contains(event.target as Node)) closeRef.current();
+      // A press on the ground only ends as a click. Closing any sooner would
+      // hand that click to whatever is under it.
+      if (
+        isOutside(event.target) &&
+        (event.target !== ground.current || event.button !== 0)
+      )
+        closeRef.current();
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || !isOutside(event.target)) return;
+      event.stopPropagation();
+      event.preventDefault();
+      closeRef.current();
     };
     const onResize = () => closeRef.current();
     document.addEventListener("pointerdown", onPointerDown, true);
+    document.addEventListener("keydown", onKeyDown, true);
     window.addEventListener("resize", onResize);
     return () => {
       document.removeEventListener("pointerdown", onPointerDown, true);
+      document.removeEventListener("keydown", onKeyDown, true);
       window.removeEventListener("resize", onResize);
     };
   }, []);
 
   const onKeyDown = useCallback((event: React.KeyboardEvent) => {
     event.stopPropagation();
-    if (event.key === "Escape" || event.key === "Tab") {
+    // One with fields and choices is moved through like a page.
+    const panel = ref.current?.classList.contains("menu-panel");
+    if (event.key === "Escape" || (event.key === "Tab" && !panel)) {
       event.preventDefault();
       closeRef.current();
+      return;
+    }
+    if (panel) {
+      if (event.key === "Tab") stayInside(ref.current!, event);
       return;
     }
     const step =
@@ -140,17 +180,27 @@ export function Menu({
   }, []);
 
   return createPortal(
-    <div
-      ref={ref}
-      role={role}
-      aria-label={label}
-      className={`menu ${className}`}
-      tabIndex={-1}
-      onKeyDown={onKeyDown}
-      onContextMenu={(event) => event.preventDefault()}
-    >
-      {children}
-    </div>,
+    <>
+      <div
+        ref={ground}
+        className="menu-ground"
+        onClick={(event) => {
+          event.stopPropagation();
+          onClose();
+        }}
+      />
+      <div
+        ref={ref}
+        role={role}
+        aria-label={label}
+        className={`menu ${className}`}
+        tabIndex={-1}
+        onKeyDown={onKeyDown}
+        onContextMenu={(event) => event.preventDefault()}
+      >
+        {children}
+      </div>
+    </>,
     document.body,
   );
 }
@@ -183,6 +233,9 @@ export function MenuItem({
         choice ? (multiple ? "menuitemcheckbox" : "menuitemradio") : "menuitem"
       }
       aria-checked={choice ? checked : undefined}
+      aria-keyshortcuts={
+        typeof hint === "string" ? hint.replace("⌘", "Meta+") : undefined
+      }
       tabIndex={-1}
       className={`menu-item${danger ? " menu-item-danger" : ""}`}
       onClick={onSelect}
@@ -197,7 +250,11 @@ export function MenuItem({
         children
       )}
       {checked ? <Icon name="check" size={18} /> : null}
-      {hint ? <span className="menu-key">{hint}</span> : null}
+      {hint ? (
+        <span className="menu-key" aria-hidden="true">
+          {hint}
+        </span>
+      ) : null}
     </button>
   );
 }

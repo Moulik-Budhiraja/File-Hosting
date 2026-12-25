@@ -72,6 +72,13 @@ export function sessionCookieValue(
   return hasAlternate ? null : cookieValue(request, expected);
 }
 
+/** Whether a browser sent a session, valid or not. */
+export function sentSession(request: Request): boolean {
+  return [HTTPS_SESSION_COOKIE, HTTP_SESSION_COOKIE].some(
+    (name) => cookieValue(request, name) !== null,
+  );
+}
+
 export function sessionCookieHeader(
   publicUrl: string,
   token: string,
@@ -80,6 +87,15 @@ export function sessionCookieHeader(
   const secure = new URL(publicUrl).protocol === "https:";
   return `${sessionCookieName(publicUrl)}=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${maxAge}${secure ? "; Secure" : ""}`;
 }
+
+/** Goes with an answer that ends the browser's session, so that the pictures
+ * and lists it kept for that person go too. */
+export const FORGET_KEPT_ANSWERS = { "clear-site-data": '"cache"' };
+
+/** Goes with an answer that a browser may keep. It has to ask again once its
+ * cookies are different, so nobody finds what was kept for someone else. That
+ * also covers a session that ran out, and WebKit, which ignores the above. */
+export const KEPT_FOR_THIS_SESSION = { vary: "Cookie" };
 
 export async function authenticate(
   request: Request,
@@ -131,9 +147,26 @@ export async function requirePrincipal(
   const service = await getFileService();
   const principal = await authenticate(request, service, options);
   if (!principal) {
-    throw new AppError(401, "unauthorized", "A valid bearer token is required");
+    throw new AppError(
+      401,
+      "unauthorized",
+      "A valid bearer token is required",
+      { headers: await afterRevocation(request, service) },
+    );
   }
   return { service, principal };
+}
+
+/** A browser that was signed out by an administrator, or by a new password set
+ * elsewhere, hears of it here. After a session that only ran out, the same
+ * person is likely to be back, and keeps their pictures. */
+async function afterRevocation(
+  request: Request,
+  service: FileService,
+): Promise<HeadersInit | undefined> {
+  const token = sessionCookieValue(request, service.config.publicUrl);
+  const holder = token ? await service.auth.sessionHolder(token) : null;
+  return holder?.revoked ? FORGET_KEPT_ANSWERS : undefined;
 }
 
 export async function requireAdmin(

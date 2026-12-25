@@ -19,12 +19,49 @@ const RASTER = new Set([
 // These can move, and a stored copy only holds their first frame.
 const MAYBE_ANIMATED = new Set(["image/gif", "image/webp", "image/apng"]);
 
+/** An address with the version in it can be kept by the browser for good. */
+function versioned(path: string, file: FileMetadata): string {
+  const version = file.stored_image?.version;
+  return version ? `${path}?v=${version}` : path;
+}
+
 export function rawPath(file: FileMetadata): string {
-  return `/raw/${file.id}`;
+  return versioned(`/raw/${file.id}`, file);
+}
+
+const COPIES = [
+  { name: "thumbnail", width: 320 },
+  { name: "small", width: 768 },
+  { name: "standard", width: 1920 },
+] as const;
+
+type Copy = (typeof COPIES)[number]["name"];
+
+export function copyPath(file: FileMetadata, copy: Copy): string {
+  return versioned(`/raw/${file.id}/${copy}`, file);
+}
+
+/** Every stored size, for the browser to take the one that fits. */
+export function copySet(file: FileMetadata): string | undefined {
+  const full = file.stored_image?.width;
+  if (!full) return undefined;
+  const at = COPIES.findIndex(({ width }) => width >= full);
+  return COPIES.slice(0, at === -1 ? undefined : at + 1)
+    .map(
+      ({ name, width }) => `${copyPath(file, name)} ${Math.min(width, full)}w`,
+    )
+    .join(", ");
+}
+
+/** How wide a picture is drawn, for the browser to choose a size by. A sharp
+ * screen gets by with a little less than two pixels for each, which often
+ * makes the difference between one stored size and one three times as large. */
+export function sizesFor(width: number): string {
+  return `(min-resolution: 1.5dppx) ${Math.ceil(width * 0.82)}px, ${Math.ceil(width)}px`;
 }
 
 export function thumbnailPath(file: FileMetadata): string | null {
-  if (file.stored_image) return `/raw/${file.id}/thumbnail`;
+  if (file.stored_image) return copyPath(file, "thumbnail");
   // Vector images have no stored copy, but small ones are cheap to show.
   return file.mime_type === "image/svg+xml" && file.size < 512 * 1024
     ? rawPath(file)
@@ -34,7 +71,7 @@ export function thumbnailPath(file: FileMetadata): string | null {
 /** The copy to look at. Null when only the original will do. */
 export function largePath(file: FileMetadata): string | null {
   return file.stored_image && !MAYBE_ANIMATED.has(file.mime_type)
-    ? `/raw/${file.id}/standard`
+    ? copyPath(file, "standard")
     : null;
 }
 
@@ -79,10 +116,25 @@ export function isTextFile(file: FileMetadata): boolean {
 export const ACCESS: Record<Visibility, { short: string; long: string }> = {
   public: { short: "Anyone", long: "Anyone with the link" },
   protected: { short: "Signed in", long: "Anyone signed in" },
-  private: { short: "Private", long: "Only you and admins" },
+  private: { short: "Only you", long: "Only you and admins" },
 };
 
 export const ACCESS_ORDER: Visibility[] = ["public", "protected", "private"];
+
+/** Moves by itself, so it can play under the pointer. */
+export function isAnimation(file: FileMetadata): boolean {
+  return file.mime_type === "image/gif";
+}
+
+/** 0:05 or 1:02:03, cut off like the time a player shows. */
+export function lengthLabel(seconds: number): string {
+  const whole = seconds > 0 ? Math.max(1, Math.floor(seconds)) : 0;
+  const minutes = Math.floor(whole / 60);
+  const rest = String(whole % 60).padStart(2, "0");
+  return minutes < 60
+    ? `${minutes}:${rest}`
+    : `${Math.floor(minutes / 60)}:${String(minutes % 60).padStart(2, "0")}:${rest}`;
+}
 
 export function accessPhrase(value: Visibility, isOwner: boolean): string {
   return value === "private" && !isOwner

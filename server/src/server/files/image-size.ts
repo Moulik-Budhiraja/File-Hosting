@@ -4,8 +4,32 @@ import type { ImageSize } from "./types";
 
 const HEADER_BYTES = 256 * 1024;
 
+/** Which way up a camera held the picture, from its Exif block. 5 to 8 lie on
+ * their side. */
+function exifOrientation(block: Buffer): number {
+  if (block.toString("latin1", 0, 6) !== "Exif\0\0") return 1;
+  const tiff = block.subarray(6);
+  if (tiff.length < 8) return 1;
+  const little = tiff.toString("latin1", 0, 2) === "II";
+  const short = (at: number) =>
+    at + 2 > tiff.length
+      ? 0
+      : little
+        ? tiff.readUInt16LE(at)
+        : tiff.readUInt16BE(at);
+  const first = little ? tiff.readUInt32LE(4) : tiff.readUInt32BE(4);
+  for (let entry = 0; entry < short(first); entry += 1) {
+    const at = first + 2 + entry * 12;
+    if (at + 12 > tiff.length) break;
+    if (short(at) === 0x0112) return short(at + 8);
+  }
+  return 1;
+}
+
+/** The size it is shown at, which for a photo can be the other way around. */
 function jpegSize(bytes: Buffer): ImageSize | null {
   let offset = 2;
+  let sideways = false;
   while (offset + 9 < bytes.length) {
     if (bytes[offset] !== 0xff) return null;
     const marker = bytes[offset + 1]!;
@@ -20,12 +44,18 @@ function jpegSize(bytes: Buffer): ImageSize | null {
       marker !== 0xc8 &&
       marker !== 0xcc;
     if (isFrame) {
-      return {
-        height: bytes.readUInt16BE(offset + 5),
-        width: bytes.readUInt16BE(offset + 7),
-      };
+      const height = bytes.readUInt16BE(offset + 5);
+      const width = bytes.readUInt16BE(offset + 7);
+      return sideways ? { width: height, height: width } : { width, height };
     }
-    offset += 2 + bytes.readUInt16BE(offset + 2);
+    const length = bytes.readUInt16BE(offset + 2);
+    if (marker === 0xe1) {
+      const turn = exifOrientation(
+        bytes.subarray(offset + 4, offset + 2 + length),
+      );
+      sideways ||= turn >= 5 && turn <= 8;
+    }
+    offset += 2 + length;
   }
   return null;
 }

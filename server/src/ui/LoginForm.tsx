@@ -194,12 +194,8 @@ export function LoginForm({
   return (
     // Posting keeps a password out of the address bar if the form is sent
     // before this script has taken over.
-    <form
-      className="stacked-form login-form"
-      method="post"
-      onSubmit={submit}
-      noValidate
-    >
+    <form className="login-form" method="post" onSubmit={submit} noValidate>
+      <span className="mark" />
       <h1>Sign in</h1>
       {notice === "session-expired" ? (
         <p role="status">Session expired.</p>

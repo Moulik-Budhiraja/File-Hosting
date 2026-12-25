@@ -1,10 +1,11 @@
 import { createHash, randomUUID } from "node:crypto";
-import { lstat, readdir, writeFile } from "node:fs/promises";
+import { lstat, open, readdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 
 import { IMAGE_SOURCE_MAX_BYTES } from "@/lib/preview-limits";
 
 import type { StoredDerivative } from "./database";
+import { averageColor } from "./file-media";
 import {
   actualMimeType,
   DERIVATIVE_PROFILE_NAMES,
@@ -14,6 +15,7 @@ import {
 } from "./image-derivative-contract";
 import { generateImageDerivatives } from "./image-derivatives";
 import { generateDerivativesInChild } from "./image-derivative-child";
+import { readDurationMs } from "./media-duration";
 import { derivePreview, deriveVideoFrame } from "./preview-renderers";
 import {
   ensureSafeDirectory,
@@ -23,7 +25,7 @@ import {
   removeSafeTree,
 } from "./safe-storage";
 import type { FileService } from "./service";
-import type { StoredFile } from "./types";
+import type { MediaFindings, StoredFile } from "./types";
 
 export const DERIVATIVE_JOB_DEADLINE_MS = 75_000;
 const LEASE_MS = 120_000;
@@ -68,7 +70,7 @@ async function extractStill(
   file: StoredFile,
   sourcePath: string,
   deadlineAt: number,
-): Promise<Buffer> {
+): Promise<{ still: Buffer; seconds?: number }> {
   const input = {
     trustedMime: file.mimeType,
     name: file.name,
@@ -78,8 +80,10 @@ async function extractStill(
     deadlineAt,
   };
   let still: Buffer | null = null;
+  let seconds: number | undefined;
   if (file.mimeType.startsWith("video/")) {
-    still = await deriveVideoFrame(input);
+    const video = await deriveVideoFrame(input);
+    if (video) ({ frame: still, seconds } = video);
   } else {
     const { visual } = await derivePreview(input).catch((cause: unknown) => {
       // The path is this job's own snapshot, so an unreadable one is worth a retry.
@@ -88,7 +92,21 @@ async function extractStill(
     if (visual.kind === "page") still = visual.raster;
   }
   if (!still) throw new Error("no video frame or PDF page could be extracted");
-  return still;
+  return { still, seconds };
+}
+
+/** What can't be read here is left to the backfill. It never fails the job. */
+async function readDuration(
+  sourcePath: string,
+): Promise<MediaFindings["duration"]> {
+  const handle = await open(sourcePath, "r").catch(() => null);
+  try {
+    return handle ? { ms: await readDurationMs(handle) } : undefined;
+  } catch {
+    return undefined;
+  } finally {
+    await handle?.close();
+  }
 }
 
 export async function processNextDerivativeJob(
@@ -170,8 +188,15 @@ export async function processNextDerivativeJob(
     const snapshotPath = path.join(directory, "source");
     await writeFile(snapshotPath, source, { flag: "wx", mode: 0o600 });
     let encoderInput = source;
+    let duration = file.mimeType.startsWith("video/")
+      ? await readDuration(snapshotPath)
+      : undefined;
     if (extractsStill) {
-      encoderInput = await extractStill(file, snapshotPath, deadlineAt);
+      const extracted = await extractStill(file, snapshotPath, deadlineAt);
+      encoderInput = extracted.still;
+      // Not every header says, and finding the frame has measured it already.
+      const measured = Math.round((extracted.seconds ?? 0) * 1_000);
+      if (!duration?.ms && measured > 0) duration = { ms: measured };
       await removeSafeFile(service.config.storageDir, snapshotKey);
       await writeFile(snapshotPath, encoderInput, { flag: "wx", mode: 0o600 });
     }
@@ -234,6 +259,13 @@ export async function processNextDerivativeJob(
         createdAt,
       });
     }
+    const color = await averageColor(generated.thumbnail.bytes).then(
+      (value) => ({
+        value,
+        from: path.posix.join(...attemptSegments, "thumbnail.webp"),
+      }),
+      () => undefined,
+    );
     if (heartbeatError || Date.now() >= deadlineAt)
       throw heartbeatError ?? new Error("derivative job deadline exceeded");
     const finalFile = await service.get(file.id);
@@ -257,6 +289,8 @@ export async function processNextDerivativeJob(
         file.id,
         workerId,
         records,
+        new Date(),
+        { color, duration },
       ))
     ) {
       throw new Error("derivative lease lost before commit");

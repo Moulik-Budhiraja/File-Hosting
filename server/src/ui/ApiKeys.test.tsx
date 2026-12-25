@@ -123,6 +123,9 @@ test("an ambiguous revoke failure never claims the key is still active", async (
 
   expect(await screen.findByText(/may or may not be revoked/i)).toBeTruthy();
   expect(screen.queryByText(/still active/i)).toBeNull();
+  // It takes the place of the question, so the buttons stay where they are.
+  expect(screen.queryByText(/This cannot be undone/)).toBeNull();
+  expect(screen.getByRole("alert").textContent).toMatch(/^No confirmation/);
 });
 
 const RETENTION =
@@ -327,6 +330,38 @@ test("closing the secret dialog without acknowledging warns first", async () => 
   await waitFor(() =>
     expect(screen.queryByText("fsk_TESTSECRET-not-a-real-key")).toBeNull(),
   );
+});
+
+test("a failed copy is said beside Done, and Escape then warns before it closes", async () => {
+  vi.stubGlobal("fetch", vi.fn(memberRoutes()));
+  renderKeys();
+  await screen.findByRole("cell", { name: "ingest-pipeline" });
+  await userEvent.click(screen.getByRole("button", { name: "New key" }));
+  await userEvent.type(screen.getByLabelText("Name"), "laptop-mbp");
+  await userEvent.click(screen.getByRole("button", { name: "Create key" }));
+  await screen.findByText("fsk_TESTSECRET-not-a-real-key");
+  const writeText = vi.fn().mockRejectedValue(new Error("denied"));
+  vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
+  const message = () => screen.getByRole("alert").textContent;
+  const actions = screen.getByRole("button", { name: "Done" }).parentElement!;
+
+  await userEvent.keyboard("{Escape}");
+  expect(message()).toBe("Confirm storage before closing.");
+  expect(actions.contains(screen.getByRole("alert"))).toBe(true);
+  // The newest message is the one that shows.
+  await userEvent.click(screen.getByRole("button", { name: "Copy" }));
+  expect(message()).toBe(
+    "Copy failed. Select the key text and copy it manually.",
+  );
+  expect(actions.contains(screen.getByRole("alert"))).toBe(true);
+  await userEvent.keyboard("{Escape}");
+  expect(message()).toBe("Confirm storage before closing.");
+  expect(screen.getByText("fsk_TESTSECRET-not-a-real-key")).toBeTruthy();
+  // Saying it is stored settles both.
+  await userEvent.click(screen.getByRole("button", { name: "Copy" }));
+  await userEvent.click(screen.getByRole("checkbox"));
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(screen.getByText("Key active, ready to use")).toBeTruthy();
 });
 
 test("browser creation activates only after the stored-secret acknowledgement", async () => {

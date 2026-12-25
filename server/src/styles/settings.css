@@ -1,109 +1,202 @@
-/* ------------------------------------------------------------- page heads */
+/* Account, API keys, People and Storage, and signing in. */
 
-.page-search {
-  flex: 0 1 220px;
-  min-width: 120px;
+/* ------------------------------------------------------------------ frame */
+
+.settings {
+  display: grid;
+  grid-template-columns: 176px minmax(0, 744px);
+  justify-content: center;
+  gap: 56px;
+  padding: 36px var(--margin) 80px;
 }
 
-.page-head:has(.page-search) h1 {
-  flex-shrink: 0;
-  flex-basis: auto;
+.settings-nav ul {
+  position: sticky;
+  top: calc(var(--bar-height) + 36px);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  /* Puts the first name level with the first button of the page. */
+  padding-top: 2px;
 }
 
-.page-tabs {
-  flex-wrap: wrap;
-  margin: -12px 0 8px;
+.settings-tab {
+  width: 100%;
+  min-height: 36px;
+  padding: 0 14px;
+  border-radius: 18px;
+  color: var(--ink-2);
+  font-weight: 500;
+  justify-items: start;
 }
 
-.page > section {
-  margin-top: 34px;
+.settings-tab:hover {
+  color: var(--ink);
+  text-decoration: none;
 }
 
-.page > .page-head + section {
-  margin-top: 0;
+.settings-tab[aria-current="page"] {
+  background: var(--fill);
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.settings-body {
+  min-width: 0;
+}
+
+.page > section + section {
+  margin-top: 44px;
 }
 
 .page h2 {
   margin-bottom: 8px;
 }
 
+/* ------------------------------------------------------------- page heads */
+
+.page-head {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+}
+
+.page-head > .button {
+  flex: none;
+}
+
+/* As wide as its words. What is beside it stays on the right. */
+.page-filter {
+  flex: none;
+  margin-right: auto;
+}
+
+.page-filter .segment {
+  flex: 1 0 auto;
+  padding: 0 14px;
+}
+
+.page-search {
+  flex: 1 1 160px;
+  min-width: 120px;
+}
+
 .row-empty {
-  padding: 16px 0;
+  padding: 24px 0;
+}
+
+/* With nothing on its left, an action shares its line with the answer. */
+.page-head:not(:has(.page-filter, .page-search)) + .row-empty {
+  margin-top: -40px;
+  padding: 10px 0;
 }
 
 /* ------------------------------------------------------------------- rows */
 
-/* Rows answer to the width they have, which a side panel can take from. */
+/* Rows answer to the width they have, which an open person takes from. They
+   reach past their text, which lines up with everything else on the page. */
 .rows {
   container-type: inline-size;
+  margin: 16px -12px 0;
+}
+
+.row-table,
+.row-table > * {
+  display: block;
 }
 
 .row-table {
-  width: 100%;
-  border-collapse: collapse;
-  table-layout: fixed;
   text-align: left;
   font-variant-numeric: tabular-nums;
 }
 
-.row-table th {
-  padding: 11px 16px 6px 0;
-  color: var(--ink-2);
-  font-size: 13px;
-  line-height: 18px;
-  font-weight: 600;
+.row-table tr {
+  display: grid;
+  grid-template-columns: var(--lanes);
+  align-items: center;
+  column-gap: 16px;
+  padding: 0 12px;
+  border-radius: 12px;
 }
 
-.row-table td {
-  height: 54px;
-  padding: 0 16px 0 0;
-  color: var(--ink-2);
+.row-table thead tr {
+  height: 32px;
+  margin-bottom: 8px;
 }
 
-.row-table th,
-.row-table td {
+.row-table tbody tr {
+  min-height: 60px;
+  padding-block: 10px;
+}
+
+.row-table tbody tr + tr {
+  margin-top: 4px;
+}
+
+.row-table :is(th, td) {
+  padding: 0;
   overflow: hidden;
+  color: var(--ink-2);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.row-table tr {
-  border-bottom: 1px solid var(--line);
+.row-table th {
+  font-size: 13px;
+  line-height: 18px;
+  font-weight: 500;
 }
 
-.row-table .cell-name {
+/* Two lines in the first lane, and one in the middle of each of the others. */
+.row-table td {
+  grid-row: 1 / 3;
+}
+
+.row-table td.cell-name {
+  grid-area: 1 / 1;
   color: var(--ink);
-  font-weight: 600;
+  font-weight: 500;
 }
 
-.row-table [data-disabled="true"] .cell-name,
-.fold .cell-name {
-  color: var(--ink-2);
+.row-table td.cell-under {
+  grid-area: 2 / 1;
+}
+
+/* What is under a name needs no heading to see. */
+.row-table th.cell-under {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  clip-path: inset(50%);
+}
+
+@media (hover: hover) {
+  .row-table tbody tr:hover {
+    background: var(--fill);
+  }
 }
 
 /* ------------------------------------------------------------------- keys */
 
-.key-owner {
-  width: 120px;
+.key-table {
+  --lanes: minmax(0, 1fr) 168px 56px;
 }
 
-.key-mask {
-  width: 172px;
+.key-table:has(.key-owner) {
+  --lanes: minmax(0, 1fr) 152px 168px 56px;
 }
 
-td.key-mask {
+.row-table td.key-mask {
   font-family: var(--mono);
   font-size: 14px;
   letter-spacing: -0.01em;
 }
 
-.key-used {
-  width: 184px;
-}
-
-/* Takes in the missing last column, so both lists line up. */
-.fold .key-used {
-  width: 248px;
+.fold .cell-name {
+  color: var(--ink-2);
 }
 
 .key-pending {
@@ -111,8 +204,6 @@ td.key-mask {
 }
 
 .row-table .key-action {
-  width: 64px;
-  padding-right: 0;
   overflow: visible;
   text-align: right;
 }
@@ -129,12 +220,19 @@ td.key-mask {
   }
 }
 
-.fold {
-  margin-top: 0;
+/* There is one on every row then, and none of them is urgent. */
+@media (hover: none), (max-width: 768px) {
+  .row-action {
+    color: var(--ink-2);
+  }
 }
 
-.page > .fold {
-  margin-top: 12px;
+.fold {
+  margin-top: 16px;
+}
+
+.fold > .rows {
+  margin-top: 0;
 }
 
 .fold-toggle {
@@ -161,7 +259,7 @@ td.key-mask {
 }
 
 .fold-note {
-  padding-top: 14px;
+  padding-top: 16px;
 }
 
 .pager {
@@ -170,17 +268,16 @@ td.key-mask {
   padding-top: 24px;
 }
 
-.secret-block .button {
-  min-width: 86px;
-}
+@container (max-width: 640px) {
+  .key-table,
+  .key-table:has(.key-owner) {
+    --lanes: max-content minmax(0, 1fr) max-content;
+  }
 
-.dialog-status {
-  flex: 1;
-  align-self: center;
-  min-width: 0;
-}
+  .key-table tr {
+    column-gap: 12px;
+  }
 
-@container (max-width: 680px) {
   .key-table thead {
     position: absolute;
     width: 1px;
@@ -189,93 +286,89 @@ td.key-mask {
     clip-path: inset(50%);
   }
 
-  .key-table,
-  .key-table tbody {
-    display: block;
+  .key-table td.cell-name {
+    grid-column: 1 / 3;
   }
 
-  .key-table tr {
-    position: relative;
-    display: flex;
-    flex-wrap: wrap;
-    column-gap: 12px;
-    padding: 13px 72px 13px 0;
+  .key-table td.key-owner {
+    grid-area: 2 / 2;
   }
 
-  .key-table td {
-    width: auto;
-    max-width: 100%;
-    height: auto;
-    padding: 0 0 2px;
+  .key-table td.key-used {
+    grid-area: 3 / 1 / 4 / 3;
   }
 
-  .key-table .cell-name {
-    width: 100%;
-  }
-
-  .key-table .key-owner {
-    order: 1;
-  }
-
-  .key-table .key-used {
-    order: 2;
-    width: 100%;
-  }
-
-  .key-table .key-used::before {
+  .key-table td.key-used::before {
     content: attr(data-label) ": ";
   }
 
-  .key-table .key-used:has(.key-pending)::before {
+  .key-table td.key-used:has(.key-pending)::before {
     content: none;
   }
 
-  .key-table .key-action {
-    position: absolute;
-    top: 0;
-    right: 0;
-    bottom: 0;
-    display: flex;
-    align-items: center;
-    justify-content: flex-end;
-    padding: 0;
+  .key-table td.key-action {
+    grid-area: 1 / 3 / 4 / 4;
   }
 }
 
 /* ----------------------------------------------------------------- people */
 
-.people-table th:last-child,
-.people-table td:last-child {
-  padding-right: 0;
+/* The dates start where they do on the keys page. */
+.people-table {
+  --lanes: minmax(0, 1fr) 72px 56px 264px;
+}
+
+.people-table :is(.person-files, .person-keys) {
+  text-align: right;
+}
+
+.people-table .person-seen {
+  margin-left: 24px;
+}
+
+.people-table tr {
+  position: relative;
 }
 
 .people-table tbody tr {
-  position: relative;
-  z-index: 0;
+  padding-left: 64px;
 }
 
-/* Reaches past the text, which lines up with the title. It is the cell's, as
-   one of the row's own would count as another column. */
-.people-table .cell-name::before {
-  content: "";
+.person-mark {
   position: absolute;
-  inset: 0 -10px;
-  z-index: -1;
-  border-radius: 8px;
+  top: calc(50% - 20px);
+  left: 12px;
+  background: var(--fill);
+  color: var(--ink);
 }
 
-.people-table tr:hover > .cell-name::before {
-  background: color-mix(in srgb, var(--fill) 50%, transparent);
+/* Not lost on the ground the row has by now. */
+tr:hover > td > .person-mark {
+  background: var(--fill-hover);
 }
 
-.people-table tr[data-selected="true"] > .cell-name::before {
+tr[data-selected="true"] > td > .person-mark {
+  background: var(--ground);
+}
+
+/* The same as in the corner of every page. */
+tr > td > .person-mark[data-you="true"] {
+  background: var(--ink);
+  color: var(--on-ink);
+}
+
+.people-table tr[data-disabled="true"] :is(.cell-name, .person-mark) {
+  color: var(--ink-2);
+}
+
+.people-table tbody tr[data-selected="true"] {
   background: var(--picked);
 }
 
 /* The usual grey is too faint on the blue. */
 .people-table tr[data-selected="true"] > td:not(.cell-name),
 .people-table tr[data-selected="true"][data-disabled="true"] > td {
-  color: color-mix(in srgb, var(--ink-2) 80%, var(--ink));
+  color: color-mix(in srgb, var(--ink-2) 70%, var(--ink));
 }
 
 .people-table tbody tr:has(:focus-visible) {
@@ -296,119 +389,60 @@ td.key-mask {
   outline: none;
 }
 
-.people-table .person-role {
-  width: 22%;
-  padding-right: 0;
-}
-
-.person-files,
-.person-keys,
-.person-seen {
-  text-align: right;
-}
-
-.person-files {
-  width: 10%;
-}
-
-.person-keys {
-  width: 10%;
-}
-
-.person-seen {
-  width: 24%;
-}
-
-@container (max-width: 600px) {
-  .people-table,
-  .people-table thead,
-  .people-table tbody {
-    display: block;
+@container (max-width: 640px) {
+  .people-table {
+    --lanes: minmax(0, 1fr) max-content;
   }
 
-  .people-table th {
-    padding: 0;
-  }
-
-  /* The role is under the name here, which needs no heading to see. */
-  .people-table th.person-role {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    overflow: hidden;
-    clip-path: inset(50%);
-  }
-
-  .people-table thead tr {
-    padding-block: 11px 6px;
-  }
-
-  .people-table th.person-seen {
-    width: auto;
-  }
-
-  .people-table tr {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) max-content;
-    column-gap: 16px;
-    padding: 11px 10px;
-  }
-
-  .people-table td {
-    width: auto;
-    height: auto;
-    padding: 0;
-  }
-
-  .people-table .cell-name,
-  .people-table .person-role {
-    grid-column: 1;
-    width: auto;
-    padding-bottom: 2px;
-  }
-
-  .people-table .person-files,
-  .people-table .person-keys {
+  .people-table :is(.person-files, .person-keys) {
     display: none;
   }
 
   .people-table .person-seen {
-    grid-area: 1 / 2 / 3 / 3;
-    align-self: center;
+    margin: 0;
   }
 }
 
+/* Someone who is open stands where the numbers were, so no name moves. */
+.people[data-panel="true"] {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 316px;
+  align-items: start;
+  gap: 32px;
+}
+
+.people[data-panel="true"] .people-table {
+  --lanes: minmax(0, 1fr);
+}
+
+.people[data-panel="true"] .person-seen {
+  display: none;
+}
+
 .person-panel {
-  position: fixed;
-  top: 0;
-  /* Beside the list on a wide screen, not across the room from it. */
-  right: max(0px, 100vw - 1440px);
-  bottom: 0;
-  z-index: 20;
-  width: 336px;
-  padding: 22px 24px 32px;
-  border-left: 1px solid var(--line);
-  background: var(--ground);
+  position: sticky;
+  top: calc(var(--bar-height) + 24px);
+  max-height: calc(100dvh - var(--bar-height) - 48px);
+  /* Room for a focus ring, which scrolling would cut off. */
+  margin: 12px -4px 0;
+  padding: 4px;
   overflow-y: auto;
   overscroll-behavior: contain;
+  animation: fade 0.16s ease-out;
 }
 
 .person-head {
   display: flex;
   align-items: flex-start;
   gap: 8px;
-  margin-bottom: 18px;
+  margin-bottom: 16px;
 }
 
 .person-head h2 {
   flex: 1;
   min-width: 0;
   margin: 0;
-  padding: 6px 0;
-  font-size: 20px;
-  line-height: 26px;
-  font-weight: 700;
-  letter-spacing: -0.01em;
+  padding: 9px 0;
   overflow-wrap: anywhere;
 }
 
@@ -417,8 +451,9 @@ td.key-mask {
   color: var(--ink-2);
 }
 
-.person-facts {
-  margin: 19px 0 20px;
+.dialog-header .person-close {
+  align-self: flex-start;
+  margin-top: -6px;
 }
 
 .person-actions {
@@ -427,83 +462,44 @@ td.key-mask {
   gap: 8px;
 }
 
-.person-actions .button {
-  min-height: 40px;
-}
-
 .button-warns {
-  color: var(--danger);
+  color: var(--danger-ink);
 }
 
+/* The usual red is too faint on the darker ground. */
 .button-warns:hover {
-  color: var(--danger-hover);
-}
-
-@media (prefers-color-scheme: dark) {
-  .button-warns {
-    color: #ff7a80;
-  }
-
-  .button-warns:hover {
-    color: var(--bar-danger);
-  }
-}
-
-.dialog-header .person-close {
-  align-self: flex-start;
-  margin-top: -8px;
-}
-
-.dialog-body .person-facts {
-  margin: 6px 0;
-}
-
-/* The list gives up the room the panel takes, down to a readable width. */
-@media (min-width: 1024px) {
-  .page[data-panel="true"] {
-    width: min(var(--page-width), 100% - 336px);
-  }
-}
-
-@media (max-width: 1023px) {
-  .person-panel {
-    border-left: 0;
-    background: var(--raised);
-    box-shadow: var(--shadow);
-  }
+  color: color-mix(in srgb, var(--danger-ink) 80%, var(--ink));
 }
 
 /* ------------------------------------------------------------------ facts */
 
-.fact-list {
-  display: flex;
-  flex-direction: column;
-}
-
 .fact {
-  display: flex;
-  gap: 20px;
+  display: grid;
+  grid-template-columns: 212px minmax(0, 1fr);
+  column-gap: 20px;
   padding: 7px 0;
 }
 
 .fact dt {
-  flex: none;
-  width: 190px;
   color: var(--ink-2);
 }
 
 .fact dd {
-  min-width: 0;
   overflow-wrap: anywhere;
 }
 
-.person-facts .fact {
-  gap: 12px;
-  padding: 4.5px 0;
+.person-facts {
+  margin: 20px 0 24px;
 }
 
-.person-facts .fact dt {
-  width: 136px;
+.dialog-body .person-facts {
+  margin: 0;
+}
+
+.person-facts .fact {
+  grid-template-columns: 132px minmax(0, 1fr);
+  column-gap: 16px;
+  padding: 6px 0;
 }
 
 /* ---------------------------------------------------------------- storage */
@@ -514,18 +510,18 @@ td.key-mask {
   align-items: baseline;
   justify-content: space-between;
   gap: 0 16px;
-  margin-top: -5px;
   color: var(--ink-2);
   font-size: 17px;
-  line-height: 48px;
+  line-height: 22px;
 }
 
 .space strong {
   margin-right: 4px;
   color: var(--ink);
-  font-size: 40px;
+  font-size: 44px;
+  line-height: 48px;
   font-weight: 700;
-  letter-spacing: -0.03em;
+  letter-spacing: -0.02em;
 }
 
 .space-used {
@@ -533,24 +529,53 @@ td.key-mask {
   line-height: 20px;
 }
 
+[data-part="files"] {
+  --part: var(--accent);
+}
+
+[data-part="other"] {
+  --part: #8e8e96;
+}
+
 .space-bar {
+  display: flex;
   height: 16px;
-  margin-top: 9px;
+  margin-top: 20px;
   border-radius: 8px;
-  background: var(--fill-hover);
+  background: var(--fill);
   overflow: hidden;
 }
 
 .space-bar > span {
-  display: block;
-  height: 100%;
-  border-radius: 8px;
-  background: var(--control-edge);
+  flex: none;
+  background: var(--part);
   transition: width 0.3s;
 }
 
+.space-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 20px;
+  margin-top: 12px;
+  color: var(--ink-2);
+}
+
+.space-legend > li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.space-legend > li::before {
+  content: "";
+  width: 10px;
+  height: 10px;
+  border-radius: 5px;
+  background: var(--part);
+}
+
 .warning {
-  margin-top: 16px;
+  margin-top: 20px;
   padding: 12px 16px;
   border-radius: 12px;
   background: var(--warning-ground);
@@ -559,16 +584,15 @@ td.key-mask {
 
 .bar-row {
   display: grid;
-  grid-template-columns: 190px minmax(0, 1fr) minmax(110px, max-content);
+  grid-template-columns: 212px minmax(0, 1fr) 112px;
   align-items: center;
-  column-gap: 20px;
-  min-height: 34px;
+  height: 36px;
 }
 
 /* Room for the longest "812 KB of 1.8 GB", so the bars never change length
    while the numbers beside them do. */
 .bar-row:has(> .bar[data-track="true"]) {
-  grid-template-columns: 190px minmax(0, 1fr) 150px;
+  grid-template-columns: 212px minmax(0, 1fr) 160px;
 }
 
 .bar-name {
@@ -578,20 +602,21 @@ td.key-mask {
 }
 
 .bar {
-  height: 8px;
-  border-radius: 4px;
+  height: 10px;
+  margin-left: 20px;
+  border-radius: 5px;
   overflow: hidden;
 }
 
 .bar[data-track="true"] {
-  background: var(--fill-hover);
+  background: var(--fill);
 }
 
 .bar-fill {
   display: block;
   min-width: 4px;
   height: 100%;
-  border-radius: 4px;
+  border-radius: 5px;
   background: var(--accent);
 }
 
@@ -619,27 +644,31 @@ td.key-mask {
 }
 
 .bars > .link-button {
-  margin-top: 12px;
+  margin-top: 8px;
 }
 
 /* ---------------------------------------------------------------- account */
 
 .account {
+  flex: 1;
   display: flex;
   align-items: center;
-  gap: 14px;
-  padding-top: 10px;
+  gap: 12px;
+  min-width: 0;
 }
 
-.account .avatar {
-  width: 48px;
-  height: 48px;
-  border-radius: 24px;
-  font-size: 21px;
+.account .avatar,
+.person-mark {
+  width: 40px;
+  height: 40px;
+  border-radius: 20px;
+  font-size: 16px;
 }
 
+/* A little taller than the mark beside it, which the row goes by. */
 .account-who {
   min-width: 0;
+  margin-block: -1px;
 }
 
 .account-name {
@@ -651,29 +680,41 @@ td.key-mask {
   white-space: nowrap;
 }
 
-.stacked-form {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 16px;
-  width: 100%;
-  max-width: 360px;
+/* Names and fields stand where names and values do on the storage page. */
+.password-form {
+  display: grid;
+  grid-template-columns: 212px minmax(0, 400px);
+  gap: 40px 20px;
+  margin-top: 44px;
 }
 
-.page .stacked-form {
-  padding-top: 7px;
+.password-form .field {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: subgrid;
+  align-items: center;
+  gap: 0 20px;
 }
 
-.stacked-form .field {
-  width: 100%;
+.password-form label {
+  font-weight: 500;
 }
 
-.stacked-form .input {
-  min-height: 42px;
+/* In the dark a field is only told from the page by being lighter. */
+.password-form .input {
+  background: var(--raised);
 }
 
-.stacked-form .button {
-  min-height: 40px;
+/* It fits between two fields, so neither of them moves, and is closer to the
+   one it is about. */
+.password-form .field > .field-error {
+  grid-column: 2;
+  margin: 4px 0 -24px;
+}
+
+.password-form > :is(.button, .form-outcome) {
+  grid-column: 2;
+  justify-self: start;
 }
 
 .form-outcome {
@@ -687,10 +728,81 @@ td.key-mask {
   display: none;
 }
 
+.form-outcome a {
+  font-weight: 500;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
 /* Focused by script, which after a click does not count as :focus-visible. */
 .form-outcome a:focus {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
+}
+
+/* ---------------------------------------------------------------- dialogs */
+
+/* A dialog is centered, so anything added to it would move all of it. What
+   can go wrong has its place from the start. */
+
+.dialog-body .field-checked {
+  margin-bottom: 16px;
+}
+
+.field-checked > .field-error {
+  margin: -4px 0 -24px;
+}
+
+/* The question, and what went wrong instead of it. Both fit in two lines. */
+.dialog-said {
+  min-height: 40px;
+  margin-bottom: -4px;
+  text-wrap: pretty;
+}
+
+.dialog-body .label {
+  color: var(--ink);
+  font-size: 15px;
+  line-height: 20px;
+}
+
+.dialog-actions .button {
+  min-height: 44px;
+  padding: 0 24px;
+}
+
+.dialog-actions .button-plain {
+  padding: 0 20px;
+}
+
+/* A whole key fits in one line beside the button, which is as wide as
+   "Copied" from the start. */
+.secret-block {
+  gap: 8px;
+}
+
+.secret-block .button {
+  min-width: 88px;
+  min-height: 44px;
+  padding: 0 16px;
+}
+
+.secret-block .secret-value {
+  padding: 12px;
+  font-size: 14px;
+  letter-spacing: -0.03em;
+  word-break: break-all;
+}
+
+/* Beside the buttons, or above them where they leave it no room. */
+.dialog-status {
+  flex: 1;
+  align-self: center;
+  min-width: 0;
+}
+
+.dialog-status:has(> :not(:empty)) {
+  flex-basis: 160px;
 }
 
 /* ---------------------------------------------------------------- sign in */
@@ -699,25 +811,57 @@ td.key-mask {
 .login {
   display: flex;
   justify-content: center;
-  padding: clamp(40px, 31dvh, 400px) 16px 40px;
+  padding: clamp(40px, 25dvh, 400px) 16px 40px;
 }
 
 .login-form {
-  gap: 18px;
-  max-width: 340px;
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+  width: 100%;
+  max-width: 360px;
+}
+
+.login-form .mark {
+  width: 56px;
+  height: 56px;
+  border-radius: 16px;
 }
 
 .login-form h1 {
-  margin-bottom: 3px;
+  font-size: 28px;
+  line-height: 34px;
+  letter-spacing: -0.02em;
 }
 
-.login-form .input,
-.login-form .button {
-  min-height: 44px;
+/* Why someone is here again, close to the heading and to each other. */
+.login-form > p {
+  margin-top: -12px;
+}
+
+.login-form > p + p {
+  margin-top: -20px;
+}
+
+.login-form label {
+  font-weight: 500;
+}
+
+.login-form :is(.input, .button) {
+  min-height: 48px;
+  font-size: 17px;
+  line-height: 22px;
+}
+
+.login-form .input {
+  padding: 8px 16px;
+  border-radius: 14px;
+  /* On the page itself, where the usual field would not stand out at night. */
+  background: var(--raised);
 }
 
 .login-form .button {
-  margin-top: 6px;
+  border-radius: 24px;
 }
 
 .login-countdown {
@@ -756,103 +900,33 @@ td.key-mask {
   }
 }
 
-/* ------------------------------------------------------------------ phone */
+/* ----------------------------------------------------------------- fingers */
 
-@media (max-width: 768px) {
-  .page-head:has(.page-search) {
-    flex-wrap: wrap;
-    padding-top: 4px;
+@media (max-width: 768px), (pointer: coarse) {
+  .settings-nav ul {
+    gap: 0;
   }
 
-  .page-head > .button {
-    margin-right: 10px;
-  }
-
-  .page-head:has(.page-search) h1 {
-    flex: 1;
-  }
-
-  .page-search {
-    order: 1;
-    flex: 1 0 calc(100% - 20px);
-    margin: 6px 10px 4px;
-  }
-
-  .page-tabs {
-    margin: 0 0 4px;
-  }
-
-  .page > section {
-    margin-top: 28px;
-  }
-
-  .role-choice .segment,
-  .person-actions .button {
+  .settings-tab {
     min-height: 44px;
+    border-radius: 22px;
   }
 
-  /* The whole width of a phone, but not of a tablet. */
-  .stacked-form,
-  .login-form {
-    max-width: 430px;
-  }
-
-  .stacked-form .input {
+  .page-search .input {
     min-height: 44px;
+    border-radius: 22px;
   }
 
-  .page .stacked-form .button,
-  .login-form .button {
-    width: 100%;
-    min-height: 44px;
-  }
-
-  .login {
-    padding-top: clamp(32px, 16dvh, 200px);
-  }
-
-  .bar-row,
-  .bar-row:has(> .bar[data-track="true"]) {
-    grid-template-columns: minmax(0, 1fr) max-content;
-    row-gap: 6px;
-    padding: 8px 0;
-  }
-
-  .bar {
-    grid-row: 2;
-    grid-column: 1 / -1;
-  }
-
-  .storage .fact {
-    justify-content: space-between;
-  }
-
-  .storage .fact dt {
-    width: auto;
-  }
-
-  .people-table tr {
-    padding-right: 0;
-    padding-left: 0;
-  }
-
-  /* A sheet takes its place once the script knows this is a phone. */
-  .person-panel {
-    display: none;
-  }
-
-  /* The open sheet already says who it is about. */
-  .people-table tr[data-selected="true"] > .cell-name::before {
-    background: none;
+  .people-table tbody tr {
+    padding-block: 12px;
   }
 
   .fold-toggle {
     min-height: 44px;
   }
 
-  /* As tall as the button beside it. */
-  .secret-value {
-    padding-block: 12px;
+  .form-outcome a {
+    padding: 12px 0;
   }
 
   /* A full tap target that takes no more room than its text. */
@@ -860,10 +934,169 @@ td.key-mask {
     min-height: 44px;
     margin-block: -12px;
   }
+}
+
+/* -------------------------------------------------------- narrower screens */
+
+/* Too narrow for the list of pages and a page beside each other. */
+@media (max-width: 1023px) {
+  .settings {
+    display: block;
+    max-width: calc(744px + 2 * var(--margin));
+    margin: 0 auto;
+    padding-top: 0;
+  }
+
+  .settings-nav {
+    /* Room for a focus ring, which scrolling would cut off. */
+    margin: 0 calc(-1 * var(--margin)) 16px;
+    padding: 4px var(--margin);
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  .settings-nav ul {
+    position: static;
+    flex-direction: row;
+    padding: 0;
+  }
+
+  .settings-tab {
+    min-height: 44px;
+    border-radius: 22px;
+    white-space: nowrap;
+  }
+}
+
+@media (max-width: 768px) {
+  .settings {
+    padding-bottom: 48px;
+  }
+
+  /* What fits goes in one line. The action is always in the upper one, so it
+     stays where it is when a filter or a search arrives with the list. */
+  .page-head {
+    flex-wrap: wrap-reverse;
+  }
+
+  .page-filter {
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+
+  .page-head:has(.page-search) > .page-filter {
+    flex-basis: 100%;
+  }
+
+  .page-filter .segment {
+    padding: 0 8px;
+  }
+
+  .page-head:not(:has(.page-filter, .page-search)) + .row-empty {
+    margin-top: 0;
+    padding: 24px 0;
+  }
+
+  .page > section + section {
+    margin-top: 36px;
+  }
+
+  /* A sheet takes its place once the script knows this is a phone. */
+  .person-panel {
+    display: none;
+  }
+
+  .people[data-panel="true"] {
+    display: block;
+  }
+
+  /* The open sheet already says who it is about. */
+  .people-table tbody tr[data-selected="true"] {
+    background: none;
+  }
+
+  .password-form,
+  .password-form .field {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .password-form {
+    margin-top: 36px;
+  }
+
+  .password-form .field {
+    gap: 8px;
+  }
+
+  .password-form .field > .field-error {
+    margin-top: -4px;
+  }
+
+  /* High enough for the button to stay clear of the keyboard. */
+  .login {
+    padding-top: clamp(24px, 10dvh, 120px);
+  }
+
+  .bar-row,
+  .bar-row:has(> .bar[data-track="true"]) {
+    grid-template-columns: minmax(0, 1fr) max-content;
+    align-content: center;
+    gap: 6px 20px;
+    height: 54px;
+  }
+
+  .bar {
+    grid-row: 2;
+    grid-column: 1 / -1;
+    margin: 0;
+  }
+
+  .space-used {
+    flex-basis: 100%;
+  }
+
+  .storage .fact {
+    grid-template-columns: max-content minmax(0, 1fr);
+  }
+
+  .storage .fact dd {
+    text-align: right;
+  }
 
   .toast-warning {
     width: calc(100vw - 32px);
     justify-content: space-between;
+  }
+}
+
+/* A list long enough to search is long enough to lose the search from. */
+@media (max-width: 768px) and (min-height: 480px) {
+  .page-head:has(.page-search) {
+    position: sticky;
+    top: var(--bar-height);
+    margin: -8px calc(-1 * var(--margin));
+    padding: 8px var(--margin);
+    background: var(--ground);
+  }
+}
+
+@media (max-width: 380px) {
+  .settings-tab {
+    padding: 0 12px;
+  }
+
+  /* They share what room there is beyond their words. */
+  .page-filter .segment {
+    padding: 0;
+  }
+}
+
+/* All four pages fit, so the one that is open is never cut off. */
+@media (max-width: 359px) {
+  .settings-tab {
+    padding: 0 8px;
   }
 }
 
@@ -873,12 +1106,14 @@ td.key-mask {
   }
 
   .bar-fill,
-  .space-bar > span {
-    background: CanvasText;
+  .space-bar > span,
+  .space-legend > li::before {
+    forced-color-adjust: none;
   }
 
   .bar[data-track="true"],
-  .space-bar {
+  .space-bar,
+  .person-mark {
     outline: 1px solid CanvasText;
   }
 

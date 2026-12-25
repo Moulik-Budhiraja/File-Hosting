@@ -112,6 +112,7 @@ test("every page is light or dark with the system, and readable either way", asy
     [visitor, `/${archive.id}`],
     [visitor, "/zzzzzz9"],
     [page, "/files"],
+    [page, "/tags"],
     [page, `/files?sel=${text.id}`],
     [page, "/files?q=nothing-is-called-this"],
     [page, "/account"],
@@ -148,9 +149,9 @@ test("someone who asked for less motion gets none", async ({
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto("/files");
-  await page.getByRole("button", { name: "Menu" }).click();
+  await page.getByRole("button", { name: "View and filter" }).click();
   await expect(
-    page.getByRole("navigation", { name: "Files" }),
+    page.getByRole("dialog", { name: "View and filter" }),
   ).toBeInViewport();
   const longest = await page.evaluate(() =>
     Math.max(

@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import os from "node:os";
 import { createClient } from "@libsql/client";
+import sharp from "sharp";
 
 import {
   cancelActiveAdmittedJobs,
@@ -11,6 +12,7 @@ import {
 } from "../src/server/files/admitted-job-process";
 import { loadConfig } from "../src/server/files/config";
 import { hasHealthyImageWorker } from "../src/server/files/database";
+import { fillFileMedia } from "../src/server/files/file-media";
 import { cancelActiveRenderChildren } from "../src/server/files/image-derivative-child";
 import {
   DERIVATIVE_JOB_DEADLINE_MS,
@@ -29,6 +31,8 @@ const IDLE_DELAY_MS = 1_000;
 const IDLE_HEARTBEAT_MS = 15_000;
 const BACKFILL_INTERVAL_MS = 60_000;
 const BACKFILL_BATCH = 4;
+// A tenth of a second of work, between two looks at the queue.
+const MEDIA_BATCH = 25;
 const workerId = `${os.hostname()}:${process.pid}:${randomUUID()}`;
 let stopping = false;
 let wake: (() => void) | undefined;
@@ -57,6 +61,18 @@ async function processOneAdmittedJob(
       onOutcome: recordOutcome,
     }));
   return { processed, outcomeError: outcomeError?.message };
+}
+
+/** Says whether there may be more. A failure waits, and is not the queue's. */
+async function fillMedia(service: FileService): Promise<boolean> {
+  try {
+    return (await fillFileMedia(service, MEDIA_BATCH)) === MEDIA_BATCH;
+  } catch (error) {
+    console.error(
+      `colours and lengths: ${error instanceof Error ? error.message : "failed"}`,
+    );
+    return false;
+  }
 }
 
 async function main(): Promise<void> {
@@ -137,8 +153,11 @@ async function main(): Promise<void> {
       });
     }
 
+    // This process reads each thumbnail once, so keeping them is no use to it.
+    sharp.cache(false);
     const service = await FileService.create(loadConfig());
     let nextBackfillAt = 0;
+    let nextMediaAt = 0;
     // Startup and recovery require a successful child loop before reporting healthy.
     let needsProbe = true;
     let nextHeartbeatAt = 0;
@@ -165,6 +184,8 @@ async function main(): Promise<void> {
               });
               nextHeartbeatAt = now + IDLE_HEARTBEAT_MS;
             }
+            if (now >= nextMediaAt && !(await fillMedia(service)))
+              nextMediaAt = now + BACKFILL_INTERVAL_MS;
             await delay(IDLE_DELAY_MS);
             continue;
           }
@@ -197,6 +218,8 @@ async function main(): Promise<void> {
           });
           needsProbe = false;
           nextHeartbeatAt = Date.now() + IDLE_HEARTBEAT_MS;
+          // A video too large for a picture still has a length to read.
+          if (outcome.processed) nextMediaAt = 0;
           if (!outcome.processed) await delay(IDLE_DELAY_MS);
         } catch (error) {
           needsProbe = true;

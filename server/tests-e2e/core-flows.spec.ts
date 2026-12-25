@@ -154,7 +154,8 @@ test("console pages render without console errors for an admin", async ({
     if (message.type() === "error") problems.push(`console: ${message.text()}`);
   });
   for (const [route, title] of [
-    ["/files", "All files"],
+    ["/files", "Files"],
+    ["/tags", "Tags"],
     ["/overview", "Storage"],
     ["/system", "Storage"],
     ["/users", "People"],

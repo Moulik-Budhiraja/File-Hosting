@@ -1,6 +1,6 @@
 import path from "node:path";
 
-import type { Client, InValue, Row } from "@libsql/client";
+import type { Client, InStatement, InValue, Row } from "@libsql/client";
 
 import { plainSpaces } from "@/lib/names";
 
@@ -15,17 +15,20 @@ import { AppError } from "./errors";
 import type {
   AccessScope,
   ArchiveType,
-  ImageSize,
+  FileMedia,
   LibrarySummary,
   ListFilesOptions,
   ListFilesResult,
+  MediaFindings,
   StoredFile,
   TagOperation,
+  UnreadMedia,
   Visibility,
 } from "./types";
 import {
   DERIVATIVE_IMAGE_MIME_TYPES,
   DERIVATIVE_REVISION,
+  derivativeVersion,
   type DerivativeProfileName,
 } from "./image-derivative-contract";
 
@@ -56,6 +59,28 @@ export interface StoredDerivative {
   height: number;
   createdAt: string;
 }
+
+/** One file of the whole library, in the order LIBRARY_ROW selects. */
+export type LibraryRow = [
+  id: string,
+  name: string,
+  size: number,
+  mimeType: string,
+  ownerId: string | null,
+  visibility: Visibility,
+  archive: ArchiveType,
+  createdAt: string,
+  updatedAt: string,
+  width: number | null,
+  height: number | null,
+  storageKey: string | null,
+  color: number | null,
+  durationMs: number | null,
+];
+
+const LIBRARY_ROW = `json_array(f.id, f.name, f.size, f.mime_type, f.owner_id,
+  f.visibility, f.archive, f.created_at, f.updated_at,
+  d.width, d.height, d.storage_key, m.color, m.duration_ms)`;
 
 export const UNFURL_ARTIFACT_REVISION = "unfurl-artifact-v1" as const;
 
@@ -206,6 +231,19 @@ CREATE INDEX IF NOT EXISTS files_owner_created_idx
   ON files(owner_id, created_at DESC, id DESC);
 CREATE INDEX IF NOT EXISTS files_archive_created_idx
   ON files(created_at DESC, id DESC) WHERE archive = 'tar.gz';
+
+-- What reading a file has turned up. Older versions don't know this table and
+-- leave it alone. color_from is the stored copy the colour was read from.
+CREATE TABLE IF NOT EXISTS file_media (
+  file_id TEXT PRIMARY KEY NOT NULL REFERENCES files(id) ON DELETE CASCADE,
+  color INTEGER CHECK(color BETWEEN 0 AND 16777215),
+  color_from TEXT,
+  duration_ms INTEGER CHECK(duration_ms > 0),
+  duration_read INTEGER NOT NULL DEFAULT 0 CHECK(duration_read IN (0, 1)),
+  attempts INTEGER NOT NULL DEFAULT 0 CHECK(attempts >= 0),
+  retry_at TEXT,
+  updated_at TEXT NOT NULL
+);
 `;
 
 function normalizeSchemaSql(sql: string): string {
@@ -363,6 +401,32 @@ function rowNumber(row: Row, key: string): number {
   if (typeof value === "number") return value;
   if (typeof value === "bigint") return Number(value);
   throw new Error(`Database column ${key} was not a number`);
+}
+
+/** Adds what was read to what is known. A file deleted meanwhile is skipped. */
+function mediaWrite(found: MediaFindings, now: Date): InStatement {
+  return {
+    sql: `INSERT INTO file_media
+        (file_id, color, color_from, duration_ms, duration_read, attempts, retry_at, updated_at)
+      SELECT id, ?, ?, ?, ?, ?, ?, ? FROM files WHERE id = ?
+      ON CONFLICT(file_id) DO UPDATE SET
+        color = iif(excluded.color_from IS NULL, file_media.color, excluded.color),
+        color_from = coalesce(excluded.color_from, file_media.color_from),
+        duration_ms = iif(excluded.duration_read, excluded.duration_ms, file_media.duration_ms),
+        duration_read = max(excluded.duration_read, file_media.duration_read),
+        attempts = iif(excluded.retry_at IS NULL, 0, file_media.attempts + 1),
+        retry_at = excluded.retry_at, updated_at = excluded.updated_at`,
+    args: [
+      found.color?.value ?? null,
+      found.color?.from ?? null,
+      found.duration?.ms ?? null,
+      found.duration ? 1 : 0,
+      found.retryAt ? 1 : 0,
+      found.retryAt ?? null,
+      now.toISOString(),
+      found.fileId,
+    ],
+  };
 }
 
 function fileFromRow(row: Row, tags: string[]): StoredFile {
@@ -645,12 +709,14 @@ export class FileRepository {
 
     const placeholders = ids.map(() => "?").join(", ");
     const rows = await this.client.execute({
-      sql: `SELECT file_id, tag_name FROM file_tags WHERE file_id IN (${placeholders}) ORDER BY tag_name COLLATE NOCASE`,
+      // A tag has one spelling, however it was typed for this file.
+      sql: `SELECT ft.file_id, t.name FROM file_tags ft JOIN tags t ON t.name = ft.tag_name
+        WHERE ft.file_id IN (${placeholders}) ORDER BY t.name`,
       args: ids,
     });
     for (const row of rows.rows) {
       const fileId = rowString(row, "file_id");
-      result.get(fileId)?.push(rowString(row, "tag_name"));
+      result.get(fileId)?.push(rowString(row, "name"));
     }
     return result;
   }
@@ -748,8 +814,16 @@ export class FileRepository {
             ],
           });
         }
+        const spelled = await transaction.execute({
+          sql: `SELECT t.name FROM file_tags ft JOIN tags t ON t.name = ft.tag_name
+            WHERE ft.file_id = ? ORDER BY t.name`,
+          args: [file.id],
+        });
         await transaction.commit();
-        return { ...file, tags: [...tags].sort((a, b) => a.localeCompare(b)) };
+        return {
+          ...file,
+          tags: spelled.rows.map((row) => rowString(row, "name")),
+        };
       } catch (error) {
         await transaction.rollback();
         throw error;
@@ -1127,6 +1201,7 @@ export class FileRepository {
     workerId: string,
     derivatives: StoredDerivative[],
     now = new Date(),
+    media?: Omit<MediaFindings, "fileId">,
   ): Promise<boolean> {
     await this.ready;
     return this.runWrite(async () => {
@@ -1167,6 +1242,8 @@ export class FileRepository {
             ],
           });
         }
+        if (media)
+          await transaction.execute(mediaWrite({ ...media, fileId }, now));
         const completed = await transaction.execute({
           sql: `UPDATE image_derivative_jobs SET status = 'complete', lease_owner = NULL,
             lease_expires_at = NULL, last_error = NULL, updated_at = ?
@@ -1365,6 +1442,54 @@ export class FileRepository {
     });
   }
 
+  /** Files whose colour or length has not been read yet, newest first. Copies
+   * made by an older version, or made again, count as not read. */
+  async listUnreadMedia(
+    limit: number,
+    now = new Date(),
+  ): Promise<UnreadMedia[]> {
+    await this.ready;
+    const result = await this.client.execute({
+      sql: `SELECT f.id, f.storage_key, coalesce(m.attempts, 0) AS attempts,
+          t.storage_key AS thumbnail_key, t.size AS thumbnail_size, t.sha256 AS thumbnail_sha256,
+          t.storage_key IS NOT NULL AND m.color_from IS NOT t.storage_key AS wants_color,
+          (f.mime_type GLOB 'video/*' OR f.mime_type GLOB 'audio/*')
+            AND coalesce(m.duration_read, 0) = 0 AS wants_duration
+        FROM files f
+        LEFT JOIN image_derivatives t
+          ON t.file_id = f.id AND t.revision = ? AND t.profile = 'thumbnail'
+        LEFT JOIN file_media m ON m.file_id = f.id
+        WHERE (wants_color OR wants_duration)
+          AND (m.retry_at IS NULL OR m.retry_at <= ?)
+        ORDER BY f.created_at DESC, f.id DESC LIMIT ?`,
+      args: [DERIVATIVE_REVISION, now.toISOString(), limit],
+    });
+    return result.rows.map((row) => ({
+      fileId: rowString(row, "id"),
+      storageKey: rowString(row, "storage_key"),
+      thumbnail: rowNumber(row, "wants_color")
+        ? {
+            storageKey: rowString(row, "thumbnail_key"),
+            size: rowNumber(row, "thumbnail_size"),
+            sha256: rowString(row, "thumbnail_sha256"),
+          }
+        : null,
+      wantsDuration: rowNumber(row, "wants_duration") === 1,
+      attempts: rowNumber(row, "attempts"),
+    }));
+  }
+
+  async saveMedia(found: MediaFindings[], now = new Date()): Promise<void> {
+    await this.ready;
+    if (found.length === 0) return;
+    await this.runWrite(() =>
+      this.client.batch(
+        found.map((each) => mediaWrite(each, now)),
+        "write",
+      ),
+    );
+  }
+
   async listCompletedUnfurlArtifactSources(): Promise<
     Array<{ id: string; sha256: string; updatedAt: string }>
   > {
@@ -1508,9 +1633,9 @@ export class FileRepository {
     const hasMore = result.rows.length > options.limit;
     const rows = result.rows.slice(0, options.limit);
     const ids = rows.map((row) => rowString(row, "id"));
-    const [tags, storedImages] = await Promise.all([
+    const [tags, media] = await Promise.all([
       this.tagsForIds(ids),
-      this.storedImageSizes(ids),
+      this.mediaForIds(ids),
     ]);
     const files = rows.map((row) => {
       const id = rowString(row, "id");
@@ -1519,7 +1644,7 @@ export class FileRepository {
     const last = files.at(-1);
     return {
       files,
-      storedImages,
+      media,
       nextCursor:
         hasMore && last
           ? encodeCursor({ createdAt: last.createdAt, id: last.id })
@@ -1527,22 +1652,108 @@ export class FileRepository {
     };
   }
 
-  /** Size of the largest stored copy of each file that has one. */
-  async storedImageSizes(ids: string[]): Promise<Map<string, ImageSize>> {
+  async mediaForIds(ids: string[]): Promise<Map<string, FileMedia>> {
     await this.ready;
     if (ids.length === 0) return new Map();
     const result = await this.client.execute({
-      sql: `SELECT file_id, width, height FROM image_derivatives
-        WHERE revision = ? AND profile = 'standard'
-          AND file_id IN (${ids.map(() => "?").join(", ")})`,
+      sql: `SELECT f.id, d.width, d.height, d.storage_key, m.color, m.duration_ms
+        FROM files f
+        LEFT JOIN image_derivatives d
+          ON d.file_id = f.id AND d.revision = ? AND d.profile = 'standard'
+        LEFT JOIN file_media m ON m.file_id = f.id
+        WHERE f.id IN (${ids.map(() => "?").join(", ")})`,
       args: [DERIVATIVE_REVISION, ...ids],
     });
     return new Map(
       result.rows.map((row) => [
-        rowString(row, "file_id"),
-        { width: rowNumber(row, "width"), height: rowNumber(row, "height") },
+        rowString(row, "id"),
+        {
+          storedImage:
+            typeof row.storage_key === "string"
+              ? {
+                  width: rowNumber(row, "width"),
+                  height: rowNumber(row, "height"),
+                  version: derivativeVersion(row.storage_key),
+                }
+              : null,
+          color: typeof row.color === "number" ? row.color : null,
+          durationMs:
+            typeof row.duration_ms === "number" ? row.duration_ms : null,
+        },
       ]),
     );
+  }
+
+  /**
+   * Changes with every write to the database, by this process or another, and
+   * costs next to nothing to ask for. Null when the database can't tell.
+   */
+  async changeMark(): Promise<string | null> {
+    await this.ready;
+    if (!this.databaseUrl.startsWith("file:")) return null;
+    // The first counts what other connections commit, the second this one's.
+    const [others, own] = await this.client.batch(
+      ["PRAGMA data_version", "SELECT total_changes()"],
+      "read",
+    );
+    return `${Number(others?.rows[0]?.[0])}-${Number(own?.rows[0]?.[0])}`;
+  }
+
+  /**
+   * Every file this viewer may list, newest first, or null if there are more
+   * than `limit`. SQLite packs the rows as JSON, which takes a third of the
+   * time of handing them over one by one.
+   */
+  async library(options: {
+    access: AccessScope;
+    owner?: string;
+    limit: number;
+  }): Promise<{ rows: LibraryRow[]; tags: [string, string][] } | null> {
+    await this.ready;
+    const where: string[] = [];
+    const args: InValue[] = [];
+    const access = accessClause(options.access);
+    if (access) {
+      where.push(access.sql);
+      args.push(...access.args);
+    }
+    if (options.owner) {
+      where.push("f.owner_id = ?");
+      args.push(options.owner);
+    }
+    const filter = where.length > 0 ? `WHERE ${where.join(" AND ")}` : "";
+    const count = await this.client.execute({
+      sql: `SELECT COUNT(*) AS count
+        FROM (SELECT 1 FROM files f ${filter} LIMIT ?)`,
+      args: [...args, options.limit + 1],
+    });
+    if (rowNumber(count.rows[0]!, "count") > options.limit) return null;
+    // One read transaction, so the tags belong to the files beside them.
+    const [files, tags] = await this.client.batch(
+      [
+        {
+          sql: `SELECT json_group_array(${LIBRARY_ROW}
+              ORDER BY f.created_at DESC, f.id DESC) AS packed
+            FROM files f
+            LEFT JOIN image_derivatives d
+              ON d.file_id = f.id AND d.revision = ? AND d.profile = 'standard'
+            LEFT JOIN file_media m ON m.file_id = f.id
+            ${filter}`,
+          args: [DERIVATIVE_REVISION, ...args],
+        },
+        `SELECT json_group_array(json_array(ft.file_id, t.name)
+            ORDER BY t.name) AS packed
+          FROM file_tags ft JOIN tags t ON t.name = ft.tag_name`,
+      ],
+      "read",
+    );
+    return {
+      rows: JSON.parse(rowString(files!.rows[0]!, "packed")) as LibraryRow[],
+      tags: JSON.parse(rowString(tags!.rows[0]!, "packed")) as [
+        string,
+        string,
+      ][],
+    };
   }
 
   /** Counts and sizes for the tag list, limited to what this viewer can see.

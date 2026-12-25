@@ -266,7 +266,10 @@ const value = "safe";
       /<h1 class="file-title" dir="auto" title="&lt;reader &amp; &quot;notes&quot;&gt;\.md">/u,
     );
     assert.match(body, /<span class="file-size">8 B<\/span>/u);
-    assert.match(body, /<details class="details">\s*<summary>/u);
+    assert.match(
+      body,
+      /<details class="details">\s*<summary class="button plain">/u,
+    );
     assert.match(body, /<dt>Type<\/dt><dd>Markdown<\/dd>/u);
     assert.match(body, /<dt>Size<\/dt><dd>8 B<\/dd>/u);
     assert.match(body, /Dec 22, 2026, 2:54\sAM UTC/u);
@@ -484,7 +487,7 @@ describe("pictures, videos and other files", () => {
     );
     assert.match(
       html,
-      /<a class="fit" style="--max:2880px;--ratio:1\.6" href="\/raw\/Ab3dE5g"><img src="\/raw\/Ab3dE5g\/standard" srcset="\/raw\/Ab3dE5g\/small 768w, \/raw\/Ab3dE5g\/standard 1920w" sizes="\(max-width: 600px\) min\(100vw, 2880px\), min\(100vw - 96px, 2880px, \(100vh - 128px\) \* 1\.6\)" alt="shot\.png" width="2880" height="1800" fetchpriority="high" decoding="async"><\/a>/u,
+      /<a class="fit" style="--max:2880px;--ratio:1\.6" href="\/raw\/Ab3dE5g"><img src="\/raw\/Ab3dE5g\/standard" srcset="\/raw\/Ab3dE5g\/small 768w, \/raw\/Ab3dE5g\/standard 1920w" sizes="\(max-width: 768px\) min\(100vw, 2880px, \(100vh - 128px\) \* 1\.6\), min\(100vw - 48px, 2880px, \(100vh - 120px\) \* 1\.6\)" alt="shot\.png" width="2880" height="1800" fetchpriority="high" decoding="async"><\/a>/u,
     );
     assert.match(html, /<dt>Dimensions<\/dt><dd>2880 × 1800<\/dd>/u);
     assert.match(html, /<dt>Type<\/dt><dd>PNG image<\/dd>/u);
@@ -557,7 +560,7 @@ describe("pictures, videos and other files", () => {
       { ...PICTURE, dimensions: { width: 1440, height: 9000 } },
     );
     assert.match(html, /class="fit scrolls" style="--max:1000px;/u);
-    assert.match(html, /min\(100vw - 96px, 1000px\)"/u);
+    assert.match(html, /min\(100vw - 48px, 1000px\)"/u);
   });
 
   it("sizes a video from its own header and only uses a poster of that shape", async () => {

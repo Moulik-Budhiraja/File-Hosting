@@ -3,7 +3,7 @@ import { open, type FileHandle } from "node:fs/promises";
 import type { ImageSize } from "./types";
 
 // For the whole file. An honest one needs a few dozen.
-const MAX_BOXES = 512;
+export const MAX_BOXES = 512;
 
 interface Box {
   type: string;
@@ -12,7 +12,7 @@ interface Box {
 }
 
 /** Reads box headers only, so a long recording costs no more than a short one. */
-async function* childBoxes(
+export async function* childBoxes(
   handle: FileHandle,
   budget: { boxes: number },
   { start, end }: Pick<Box, "start" | "end">,

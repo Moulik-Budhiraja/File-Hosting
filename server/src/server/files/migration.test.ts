@@ -579,6 +579,51 @@ describe("file schema migration and access filtering", () => {
     }
   });
 
+  it("keeps what was read from files when their table is rebuilt", async () => {
+    const directory = await mkdtemp(
+      path.join(os.tmpdir(), "fs-media-rebuild-test-"),
+    );
+    const databaseUrl = `file:${path.join(directory, "files.db")}`;
+    try {
+      const auth = await AuthRepository.create(databaseUrl);
+      const first = await FileRepository.create(databaseUrl);
+      const at = "2026-08-04T00:00:00.000Z";
+      await first.insert(
+        {
+          ...{ id: "Media01", name: "a.mp4", size: 1, mimeType: "video/mp4" },
+          ...{ sha256: "1".repeat(64), visibility: "private", ownerId: null },
+          ...{ storageKey: "Media01", archive: null },
+          ...{ createdAt: at, updatedAt: at },
+        },
+        [],
+      );
+      const found = { color: { value: 0xabcdef, from: "copy" } };
+      await first.saveMedia([
+        { fileId: "Media01", ...found, duration: { ms: 1_500 } },
+      ]);
+      await first.close();
+      await auth.close();
+      const client = createClient({ url: databaseUrl });
+      await client.execute("DROP INDEX files_name_idx");
+      client.close();
+
+      const second = await FileRepository.create(databaseUrl);
+      const media = await second.mediaForIds(["Media01"]);
+      assert.deepEqual(media.get("Media01"), {
+        storedImage: null,
+        color: 0xabcdef,
+        durationMs: 1_500,
+      });
+      await second.delete("Media01");
+      const internal = second as unknown as { client: Client };
+      const left = await internal.client.execute("SELECT * FROM file_media");
+      assert.equal(left.rows.length, 0);
+      await second.close();
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
   it("fails startup synchronously for a malformed derivative schema", async () => {
     const directory = await mkdtemp(
       path.join(os.tmpdir(), "fs-malformed-derivative-schema-test-"),

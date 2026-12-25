@@ -13,6 +13,10 @@ const PATHS = {
   link: "M8.3 11.7a3.2 3.2 0 0 0 4.5 0l2.5-2.5a3.2 3.2 0 0 0-4.5-4.5l-.9.9M11.7 8.3a3.2 3.2 0 0 0-4.5 0l-2.5 2.5a3.2 3.2 0 0 0 4.5 4.5l.9-.9",
   grid: "M3.5 3.5h5v5h-5zM11.5 3.5h5v5h-5zM3.5 11.5h5v5h-5zM11.5 11.5h5v5h-5z",
   list: "M3.5 5.5h13M3.5 10h13M3.5 14.5h13",
+  filter: "M4 6h12M6.5 10h7M9 14h2",
+  info: "M10 9.2V14M10 6.4v.1M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0z",
+  sun: "M13 10a3 3 0 1 1-6 0 3 3 0 0 1 6 0zM10 2.5v1.6M10 15.9v1.6M17.5 10h-1.6M4.1 10H2.5M15.3 4.7l-1.1 1.1M5.8 14.2l-1.1 1.1M15.3 15.3l-1.1-1.1M5.8 5.8L4.7 4.7",
+  moon: "M16 11.6A6.4 6.4 0 0 1 8.4 4a6.4 6.4 0 1 0 7.6 7.6z",
   lock: "M6.7 9V6.8a3.3 3.3 0 0 1 6.6 0V9M5.5 9h9a1 1 0 0 1 1 1v5.5a1 1 0 0 1-1 1h-9a1 1 0 0 1-1-1V10a1 1 0 0 1 1-1z",
   person:
     "M10 10a3.2 3.2 0 1 0 0-6.4A3.2 3.2 0 0 0 10 10zM3.8 16.5c.6-2.7 3-4.3 6.2-4.3s5.6 1.6 6.2 4.3",
@@ -54,6 +58,25 @@ export function MoreIcon() {
       <circle cx="4.5" cy="10" r="1.6" />
       <circle cx="10" cy="10" r="1.6" />
       <circle cx="15.5" cy="10" r="1.6" />
+    </svg>
+  );
+}
+
+/** Two halves with an arrow each way, for pictures that can be compared. */
+export function CompareIcon({ size = 16 }: { size?: number }) {
+  return (
+    <svg
+      width={size}
+      height={size * 0.75}
+      viewBox="0 0 16 12"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.6"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M8 1v10M4.5 3.5L2 6l2.5 2.5M11.5 3.5L14 6l-2.5 2.5" />
     </svg>
   );
 }

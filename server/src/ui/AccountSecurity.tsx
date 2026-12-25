@@ -157,6 +157,17 @@ export function AccountSecurity() {
   return (
     <div className="page">
       <PageHead title="Account">
+        <div className="account">
+          <span className="avatar" aria-hidden="true">
+            {Array.from(user.username)[0]}
+          </span>
+          <div className="account-who">
+            <p className="account-name" title={user.username}>
+              {user.username}
+            </p>
+            <p className="muted">{isAdmin ? "Admin" : "Member"}</p>
+          </div>
+        </div>
         <button
           type="button"
           className="button"
@@ -171,21 +182,8 @@ export function AccountSecurity() {
         </button>
       </PageHead>
 
-      <div className="account">
-        <span className="avatar" aria-hidden="true">
-          {Array.from(user.username)[0]}
-        </span>
-        <div className="account-who">
-          <p className="account-name" title={user.username}>
-            {user.username}
-          </p>
-          <p className="muted">{isAdmin ? "Admin" : "Member"}</p>
-        </div>
-      </div>
-
       <section aria-label="Change password">
-        <h2>Change password</h2>
-        <form className="stacked-form" onSubmit={submit} noValidate>
+        <form className="password-form" onSubmit={submit} noValidate>
           <div className="field">
             <label htmlFor={currentId}>Current password</label>
             <input
@@ -313,29 +311,27 @@ export function AccountSecurity() {
               : "Changes are still being saved"
           }
           onClose={() => setLosing(null)}
-          footer={
-            <>
-              <button
-                type="button"
-                className="button"
-                onClick={() => setLosing(null)}
-              >
-                Stay signed in
-              </button>
-              <button
-                type="button"
-                className="button button-danger"
-                onClick={() => {
-                  setLosing(null);
-                  void handleSignOut();
-                }}
-              >
-                {losing === "uploads" ? "Stop and sign out" : "Sign out anyway"}
-              </button>
-            </>
-          }
         >
           <p>Signing out stops the ones that haven&apos;t finished.</p>
+          <div className="dialog-actions">
+            <button
+              type="button"
+              className="button button-plain"
+              onClick={() => setLosing(null)}
+            >
+              Stay signed in
+            </button>
+            <button
+              type="button"
+              className="button button-danger"
+              onClick={() => {
+                setLosing(null);
+                void handleSignOut();
+              }}
+            >
+              {losing === "uploads" ? "Stop and sign out" : "Sign out anyway"}
+            </button>
+          </div>
         </Dialog>
       ) : null}
       {signOutFailed ? (

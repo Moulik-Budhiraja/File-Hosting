@@ -1,4 +1,4 @@
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { afterEach, expect, test, vi } from "vitest";
@@ -155,4 +155,55 @@ test("nested dialogs restore inert state correctly on unwind", async () => {
     element.contains(outer),
   )!;
   expect(outerRoot.hasAttribute("inert")).toBe(false);
+});
+
+test("a dialog has the keyboard from the moment it can be seen", async () => {
+  // As in a browser, where React paints before it runs its effects.
+  const world = globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean };
+  render(<Harness />);
+  world.IS_REACT_ACT_ENVIRONMENT = false;
+  const seen: boolean[] = [];
+  const observer = new MutationObserver(() => {
+    const dialog = screen.queryByRole("dialog");
+    if (dialog) seen.push(dialog.contains(document.activeElement));
+  });
+  observer.observe(document.body, { childList: true });
+  try {
+    const trigger = screen.getByRole("button", { name: "Open dialog" });
+    trigger.focus();
+    trigger.click();
+    await waitFor(() => expect(seen).toEqual([true]));
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(document.activeElement).toBe(trigger);
+  } finally {
+    observer.disconnect();
+    world.IS_REACT_ACT_ENVIRONMENT = true;
+  }
+});
+
+test("a control that was off while the dialog was open gets the focus back", async () => {
+  function Busy() {
+    const [open, setOpen] = useState(false);
+    return (
+      <div>
+        <button type="button" disabled={open} onClick={() => setOpen(true)}>
+          Remove
+        </button>
+        {open ? (
+          <Dialog title="Remove it?" onClose={() => setOpen(false)}>
+            <button type="button">Remove it</button>
+          </Dialog>
+        ) : null}
+      </div>
+    );
+  }
+  render(<Busy />);
+  const trigger = screen.getByRole("button", { name: "Remove" });
+  await userEvent.click(trigger);
+  expect(screen.getByRole("dialog").contains(document.activeElement)).toBe(
+    true,
+  );
+  await userEvent.keyboard("{Escape}");
+  expect(document.activeElement).toBe(trigger);
 });

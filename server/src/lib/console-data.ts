@@ -14,7 +14,12 @@ export interface ConsoleData {
   timeZone: string;
   /** How the library was last shown in this browser. */
   layout: "grid" | "list";
+  /** How much room it had for pictures, so they arrive where they stay. */
+  width: number;
+  /** Where links to files start, such as https://files.example.com. */
+  origin: string;
 }
 
 export const TIME_ZONE_COOKIE = "fs_tz";
 export const LAYOUT_COOKIE = "fs_view";
+export const WIDTH_COOKIE = "fs_width";

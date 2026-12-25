@@ -30,7 +30,7 @@ describe("generic unavailable responses", () => {
     const body = await unavailablePageResponse(true).text();
     assert.match(
       body,
-      /<main><h1>This link doesn't exist or you don't have access\.<\/h1><a href="\/login\?next=referrer">Sign in<\/a><\/main>/u,
+      /<main><span class="mark"><\/span><h1>This link doesn't exist or you don't have access\.<\/h1><a href="\/login\?next=referrer">Sign in<\/a><\/main>/u,
     );
     assert.match(body, /prefers-color-scheme:dark/u);
     assert.doesNotMatch(body, /<script|<link rel="stylesheet"|url\(/u);

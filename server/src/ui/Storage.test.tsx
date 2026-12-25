@@ -59,6 +59,7 @@ const tags = {
 };
 
 let system: () => Promise<Response> | Response;
+let tagSizes: () => Promise<Response> | Response;
 let systemCalls = 0;
 let tagCalls = 0;
 
@@ -84,6 +85,7 @@ beforeEach(() => {
   systemCalls = 0;
   tagCalls = 0;
   system = () => json(idle);
+  tagSizes = () => json(tags);
   vi.stubGlobal(
     "fetch",
     vi.fn(async (input: string) => {
@@ -93,7 +95,7 @@ beforeEach(() => {
       }
       if (input === "/api/tags") {
         tagCalls += 1;
-        return json(tags);
+        return tagSizes();
       }
       throw new Error(`unexpected ${input}`);
     }),
@@ -124,7 +126,7 @@ test("shows free space, sizes by tag and the server's real values", async () => 
     "b4.0 MB",
     "c3.0 MB",
   ]);
-  fireEvent.click(within(byTag).getByRole("button", { name: "Show all 7" }));
+  fireEvent.click(within(byTag).getByRole("button", { name: "Show all" }));
   expect(rows()).toHaveLength(7);
 
   const server = screen.getByRole("region", { name: "Server" });
@@ -135,6 +137,81 @@ test("shows free space, sizes by tag and the server's real values", async () => 
   // Nothing is moving and there is room, so neither is mentioned.
   expect(screen.queryByText("Transferring now")).toBeNull();
   expect(screen.queryByText(/New uploads are refused/)).toBeNull();
+});
+
+test("a reserve too small to be one is not mentioned", async () => {
+  const shown = async (min_free_bytes: number) => {
+    system = () =>
+      json({ ...idle, config: { ...idle.config, min_free_bytes } });
+    render(<Storage />);
+    await pass(0);
+    const said = screen.queryByText("Always kept free") !== null;
+    cleanup();
+    return said;
+  };
+  expect(await shown(GB)).toBe(true);
+  expect(await shown(1024)).toBe(false);
+  expect(await shown(0)).toBe(false);
+});
+
+test("the server's values wait for the sizes above them, which would push them down", async () => {
+  let answer!: (response: Response) => void;
+  tagSizes = () =>
+    new Promise<Response>((resolve) => {
+      answer = resolve;
+    });
+  render(<Storage />);
+  await pass(0);
+  expect(screen.getByText("260 GB")).toBeTruthy();
+  expect(screen.queryByRole("region", { name: "Server" })).toBeNull();
+  answer(json(tags));
+  await pass(0);
+  expect(screen.getByText("131 MB of files, by tag")).toBeTruthy();
+  expect(screen.getByRole("region", { name: "Server" })).toBeTruthy();
+});
+
+test("the server's values show even when the sizes by tag can't be loaded", async () => {
+  tagSizes = () => Promise.reject(new TypeError("offline"));
+  render(<Storage />);
+  await pass(0);
+  expect(screen.getByRole("alert").textContent).toContain(
+    "Couldn't load files by tag.",
+  );
+  expect(screen.getByRole("region", { name: "Server" })).toBeTruthy();
+});
+
+test("the bar tells the files here from everything else on the server", async () => {
+  const withFiles = (object_bytes: number) => () =>
+    json({ ...idle, storage: { ...idle.storage, object_bytes } });
+  const parts = () =>
+    Array.from(
+      screen.getByRole("img", { name: "43% used" }).children,
+      (part) => [
+        part.getAttribute("data-part"),
+        Math.round(parseFloat((part as HTMLElement).style.width)),
+      ],
+    );
+  system = withFiles(46 * GB);
+  render(<Storage />);
+  await pass(0);
+  expect(parts()).toEqual([
+    ["files", 10],
+    ["other", 33],
+  ]);
+  // Each colour is named, by the same mark that gives the bar its own.
+  for (const [part, name] of [
+    ["files", "Files here"],
+    ["other", "Everything else on the server"],
+  ] as const)
+    expect(screen.getByText(name).getAttribute("data-part")).toBe(part);
+
+  // Kept on another disk, they can be more than what is used on this one.
+  system = withFiles(300 * GB);
+  await pass(5_000);
+  expect(parts()).toEqual([
+    ["files", 43],
+    ["other", 0],
+  ]);
 });
 
 test("remembered numbers show at once, and are not asked for again", async () => {

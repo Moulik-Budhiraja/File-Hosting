@@ -28,10 +28,12 @@ import {
 } from "./image-derivative-contract";
 import { removeImageDerivatives } from "./image-derivative-storage";
 import { readImageSize } from "./image-size";
+import { LibraryAnswers } from "./library";
 import { openSafeStoredFile } from "./safe-storage";
 import { TransferRegistry, type ActiveTransfer } from "./transfers";
 import { removePreviewArtifact } from "./preview-artifact-storage";
 import type {
+  FileMedia,
   FileMetadata,
   ImageSize,
   ListFilesOptions,
@@ -76,6 +78,7 @@ function normalizeMimeType(name: string, supplied?: string): string {
 
 export class FileService {
   readonly tempDir: string;
+  readonly library: LibraryAnswers;
   private readonly transfers = new TransferRegistry();
 
   private constructor(
@@ -84,6 +87,7 @@ export class FileService {
     readonly auth: AuthRepository,
   ) {
     this.tempDir = path.join(config.storageDir, ".tmp");
+    this.library = new LibraryAnswers(repository);
   }
 
   static async create(config: FilesConfig): Promise<FileService> {
@@ -108,7 +112,8 @@ export class FileService {
     await this.auth.close();
   }
 
-  toMetadata(file: StoredFile): FileMetadata {
+  /** Without `media` the answer leaves out what it would tell. */
+  toMetadata(file: StoredFile, media?: FileMedia): FileMetadata {
     return {
       id: file.id,
       name: file.name,
@@ -123,6 +128,14 @@ export class FileService {
       archive: file.archive,
       created_at: file.createdAt,
       updated_at: file.updatedAt,
+      ...(media && {
+        stored_image: media.storedImage,
+        color:
+          media.color === null
+            ? null
+            : `#${media.color.toString(16).padStart(6, "0")}`,
+        duration: media.durationMs === null ? null : media.durationMs / 1000,
+      }),
     };
   }
 
@@ -318,8 +331,9 @@ export class FileService {
       this.repository.getDerivative(file.id, "standard"),
     ]);
     if (!size || !shown) return size;
-    // Camera photos can be stored sideways. The rendered copy is upright. A
-    // nearly square one can round to a square copy, which says nothing.
+    // Other kinds than JPEG can be stored sideways too. The rendered copy is
+    // upright. A nearly square one can round to a square copy, which says
+    // nothing.
     return Math.sign(size.width - size.height) *
       Math.sign(shown.width - shown.height) <
       0

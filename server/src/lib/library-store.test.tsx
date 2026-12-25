@@ -23,8 +23,11 @@ const query = (change: Partial<LibraryQuery>) => ({ ...everything, ...change });
 let server: FakeServer;
 let store: LibraryStore;
 
+/** A library too large to send whole, which is loaded list by list. The
+ * other kind is in library-whole.test.tsx. */
 function start(files: FileMetadata[], options = {}) {
   server = new FakeServer(files, options);
+  server.tooMany = true;
   vi.stubGlobal("fetch", server.fetch);
   store = new LibraryStore(new ResponseCache(), server.viewer!);
 }

@@ -1,15 +1,7 @@
 import { describe, expect, test } from "vitest";
 
 import { makeFile } from "@/testing/fake-server";
-import {
-  columnsFor,
-  dayLabel,
-  portraitColumnsFor,
-  recentTimeLabel,
-  spanFor,
-  timeLabel,
-  toBatches,
-} from "./batches";
+import { dayLabel, recentTimeLabel, timeLabel, toBatches } from "./batches";
 
 const clock = (now: string, timeZone = "UTC") => ({
   now: Date.parse(now),
@@ -127,6 +119,65 @@ describe("batches", () => {
     ]);
   });
 
+  describe("a few files a day for the same tag", () => {
+    const on = (day: string, tag = "web", time = "10:00") =>
+      at(`2026-12-${day}T${time}:00.000Z`, tag ? [tag] : []);
+
+    test("go together, except for today's", () => {
+      expect(
+        titles([on("24"), on("23"), on("22"), on("22", "app"), on("21")]),
+      ).toEqual([
+        "web|Today|1",
+        "web|Tuesday to yesterday|2",
+        "app|Tuesday|1",
+        "web|Monday|1",
+      ]);
+      expect(titles([on("22"), on("21"), on("20")])).toEqual([
+        "web|Sunday to Tuesday|3",
+      ]);
+      expect(titles([on("17"), on("16"), on("15")])).toEqual([
+        "web|December 15 to 17|3",
+      ]);
+      expect(titles([on("18"), on("17")])).toEqual([
+        "web|December 17 to Friday|2",
+      ]);
+      expect(
+        titles([
+          at("2026-12-01T10:00:00.000Z", ["web"]),
+          at("2026-11-30T10:00:00.000Z", ["web"]),
+        ]),
+      ).toEqual(["web|November 30 to December 1|2"]);
+      expect(
+        titles([
+          at("2025-12-31T10:00:00.000Z", ["web"]),
+          at("2025-12-30T10:00:00.000Z", ["web"]),
+        ]),
+      ).toEqual(["web|December 30, 2025 to December 31, 2025|2"]);
+    });
+
+    test("say that their times are of more than one day", () => {
+      const spans = (...files: ReturnType<typeof at>[]) =>
+        toBatches(files, now, { byTag: true }).map((batch) => batch.spans);
+      expect(spans(on("23"), on("22"))).toEqual([true]);
+      expect(spans(on("24"), on("23"))).toEqual([false, false]);
+    });
+
+    test("stay apart without a tag, days apart, or when there are many", () => {
+      expect(titles([on("23", ""), on("22", "")])).toHaveLength(2);
+      expect(titles([on("23"), on("20")])).toHaveLength(2);
+      const many = (day: string, count: number) =>
+        Array.from({ length: count }, (_, index) =>
+          at(`2026-12-${day}T10:00:0${index}.000Z`, ["web"]),
+        );
+      expect(titles([...many("23", 4), ...many("22", 4)])).toHaveLength(1);
+      expect(titles([...many("23", 5), ...many("22", 4)])).toHaveLength(2);
+    });
+
+    test("inside the tag itself, every day has its own title", () => {
+      expect(titles([on("23"), on("22")], false)).toHaveLength(2);
+    });
+  });
+
   test("inside a tag, files are split by day alone", () => {
     expect(
       titles(
@@ -151,40 +202,27 @@ describe("batches", () => {
     expect(split("America/New_York")).toBe(2);
   });
 
-  test("mostly tall pictures get tall tiles", () => {
-    const picture = (width: number, height: number) =>
-      makeFile("p.png", {
+  test("a batch also has its files folded into what they show", () => {
+    const picture = (name: string, tags: string[]) =>
+      makeFile(name, {
         mime_type: "image/png",
         created_at: "2026-12-24T11:00:00.000Z",
-        stored_image: { width, height },
+        tags,
       });
-    const [tall] = toBatches(
-      [picture(400, 900), picture(400, 900), picture(900, 400)],
+    const batches = toBatches(
+      [
+        picture("home-after.png", ["web"]),
+        picture("home-before.png", ["web"]),
+        picture("home-before.png", ["app"]),
+      ],
       now,
       { byTag: true },
     );
-    expect(tall!.portrait).toBe(true);
-    const [wide] = toBatches([picture(400, 900), picture(900, 400)], now, {
-      byTag: true,
-    });
-    expect(wide!.portrait).toBe(false);
-  });
-
-  test("a batch never asks for more columns than there are", () => {
-    for (const width of [320, 559, 560, 900, 1440, 2560]) {
-      const columns = columnsFor(width);
-      expect(columns).toBeGreaterThanOrEqual(width < 560 ? 2 : 3);
-      expect(portraitColumnsFor(width)).toBeGreaterThanOrEqual(columns);
-      for (const length of [1, 2, 7, 200]) {
-        const [batch] = toBatches(
-          Array.from({ length }, () => at("2026-12-24T11:00:00.000Z")),
-          now,
-          { byTag: true },
-        );
-        const span = spanFor(batch!, columns);
-        expect(span).toBeGreaterThanOrEqual(1);
-        expect(span).toBeLessThanOrEqual(columns);
-      }
-    }
+    expect(
+      batches.map(({ tag, files, sets }) => [tag, files.length, sets.length]),
+    ).toEqual([
+      ["web", 2, 1],
+      ["app", 1, 1],
+    ]);
   });
 });

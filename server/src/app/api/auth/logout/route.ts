@@ -1,6 +1,7 @@
 import {
   authenticate,
   assertCsrf,
+  FORGET_KEPT_ANSWERS,
   sessionCookieHeader,
   sessionCookieName,
   sessionCookieValue,
@@ -34,6 +35,7 @@ export async function POST(request: Request): Promise<Response> {
       status: 204,
       headers: {
         "set-cookie": sessionCookieHeader(service.config.publicUrl, "", 0),
+        ...FORGET_KEPT_ANSWERS,
       },
     });
   } catch (error) {

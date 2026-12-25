@@ -454,6 +454,188 @@ describe("authentication HTTP routes", { concurrency: false }, () => {
     assert.match(response.headers.get("set-cookie") ?? "", /Max-Age=0/iu);
   });
 
+  it("has the browser forget what it kept when its own session ends", async () => {
+    const origin = "https://files.example.test";
+    const password = "a sufficiently long leaving password";
+    const people: Record<string, string> = {};
+    for (const [username, role] of [
+      ["leaving.admin", "admin"],
+      ["leaving.other", "admin"],
+      ["leaving.member", "member"],
+    ] as const)
+      people[username] = (
+        await service.auth.createUser({ username, password, role })
+      ).id;
+    const post = (body: unknown, cookie = "", method = "POST", from = origin) =>
+      new Request(`${origin}/api`, {
+        method,
+        headers: { "content-type": "application/json", origin: from, cookie },
+        body: JSON.stringify(body),
+      });
+    const signIn = async (username: string, cookie?: string) => {
+      const response = await login(post({ username, password }, cookie));
+      assert.equal(response.status, 200);
+      return {
+        cookie: response.headers.get("set-cookie")!.split(";", 1)[0]!,
+        forgets: response.headers.get("clear-site-data"),
+      };
+    };
+    const patch = async (cookie: string, username: string, body: unknown) => {
+      const id = people[username]!;
+      const response = await updateUser(
+        post(body, cookie, "PATCH"),
+        routeContext(id),
+      );
+      assert.equal(response.status, 200);
+      return response.headers.get("clear-site-data");
+    };
+    const FORGETS = '"cache"';
+
+    const admin = await signIn("leaving.admin");
+    assert.equal(admin.forgets, null, "a first sign-in keeps everything");
+    assert.equal(
+      (await signIn("leaving.admin", admin.cookie)).forgets,
+      null,
+      "so does the same person again",
+    );
+    assert.equal(
+      (await signIn("leaving.member", admin.cookie)).forgets,
+      FORGETS,
+      "but not someone else in the same browser",
+    );
+
+    const refused = await logout(
+      post(null, admin.cookie, "POST", "https://evil.example"),
+    );
+    assert.equal(refused.status, 403);
+    assert.equal(refused.headers.get("clear-site-data"), null);
+
+    // Other people's sessions end in other browsers.
+    for (const change of [
+      { password: "a sufficiently long replacement one" },
+      { active: false },
+      { active: true },
+    ])
+      assert.equal(
+        await patch(admin.cookie, "leaving.member", change),
+        null,
+        JSON.stringify(change),
+      );
+    assert.equal(
+      await patch(admin.cookie, "leaving.admin", { role: "admin" }),
+      null,
+      "a new role keeps the session",
+    );
+
+    // Changing a password goes on in the same browser with a new session.
+    const changed = await changePassword(
+      post(
+        { current_password: password, new_password: `${password} two` },
+        admin.cookie,
+      ),
+    );
+    assert.equal(changed.status, 200);
+    assert.equal(changed.headers.get("clear-site-data"), null);
+    const next = changed.headers.get("set-cookie")!.split(";", 1)[0]!;
+
+    assert.equal(
+      await patch(next, "leaving.admin", { password }),
+      FORGETS,
+      "setting one's own password as an administrator signs out",
+    );
+    const again = await signIn("leaving.admin");
+    assert.equal(
+      await patch(again.cookie, "leaving.admin", {
+        password,
+        request_id: "leaving-1",
+      }),
+      FORGETS,
+    );
+    const last = await signIn("leaving.admin");
+    assert.equal(
+      await patch(last.cookie, "leaving.admin", { active: false }),
+      FORGETS,
+    );
+
+    const other = await signIn("leaving.other");
+    for (const label of ["a live session", "one that has ended already"]) {
+      const response = await logout(post(null, other.cookie));
+      assert.equal(response.status, 204, label);
+      assert.equal(response.headers.get("clear-site-data"), FORGETS, label);
+    }
+  });
+
+  it("has the browser forget what it kept for someone whose session had ended", async () => {
+    const origin = "https://files.example.test";
+    const password = "a sufficiently long absent password";
+    const FORGETS = '"cache"';
+    const people: Record<string, string> = {};
+    for (const username of ["absent.one", "next.one"])
+      people[username] = (
+        await service.auth.createUser({ username, password, role: "member" })
+      ).id;
+    const absent = people["absent.one"]!;
+    const signIn = async (username: string, cookie: string) => {
+      const response = await login(
+        new Request(`${origin}/api/auth/login`, {
+          method: "POST",
+          headers: { "content-type": "application/json", origin, cookie },
+          body: JSON.stringify({ username, password }),
+        }),
+      );
+      assert.equal(response.status, 200);
+      return response.headers.get("clear-site-data");
+    };
+    const check = async (cookie: string) => {
+      const response = await me(
+        new Request(`${origin}/api/auth/me?probe=1`, { headers: { cookie } }),
+      );
+      assert.equal(response.status, 401);
+      return response.headers.get("clear-site-data");
+    };
+
+    const thirteenHoursAgo = new Date(Date.now() - 13 * 60 * 60_000);
+    for (const [label, startedAt, end, checked] of [
+      ["idle", thirteenHoursAgo, () => undefined, null],
+      [
+        "revoked",
+        new Date(),
+        (token: string) => service.auth.revokeSession(token),
+        FORGETS,
+      ],
+      [
+        "deactivated",
+        new Date(),
+        async () => {
+          await service.auth.setActive(absent, false);
+          await service.auth.setActive(absent, true);
+        },
+        FORGETS,
+      ],
+    ] as const)
+      for (const [next, forgets] of [
+        ["next.one", FORGETS],
+        ["absent.one", null],
+      ] as const) {
+        const { token } = await service.auth.createSession(absent, startedAt);
+        const cookie = `${HTTPS_SESSION_COOKIE}=${token}`;
+        await end(token);
+        assert.equal(await check(cookie), checked, `${label}, in an open page`);
+        assert.equal(await signIn(next, cookie), forgets, `${label}, ${next}`);
+      }
+
+    // Sessions that have ended go with the next sign-in anywhere. Whose this
+    // was can't be told, and the cookie it was kept under is replaced anyway.
+    const { token } = await service.auth.createSession(
+      absent,
+      thirteenHoursAgo,
+    );
+    const cookie = `${HTTPS_SESSION_COOKIE}=${token}`;
+    await signIn("absent.one", "");
+    assert.equal(await check(cookie), null);
+    assert.equal(await signIn("next.one", cookie), null);
+  });
+
   it("ignores malformed percent encoding in session cookies", () => {
     const request = new Request("https://files.example.test/raw/example", {
       headers: { cookie: `${HTTPS_SESSION_COOKIE}=%` },

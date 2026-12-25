@@ -1,5 +1,6 @@
 import type {
   FileMetadata,
+  LibraryResponse,
   LibrarySummary,
   MeResponse,
   PublicUser,
@@ -85,6 +86,8 @@ interface Rule {
 const lower = (text: string) => text.toLowerCase();
 
 export class FakeServer {
+  /** What a file's own record says and a list of files leaves out. */
+  readonly onlyAlone = new Map<string, Partial<FileMetadata>>();
   files: FileMetadata[];
   viewer: PublicUser | null;
   users: PublicUser[] = [ada, sam, kim];
@@ -106,6 +109,8 @@ export class FakeServer {
 
   /** Files per page. Zero follows the limit the browser asks for. */
   pageSize: number;
+  /** More files than are ever sent at once, as with any page size. */
+  tooMany = false;
 
   /** Answers matching requests differently, a number of times or for good. */
   answer(
@@ -222,6 +227,46 @@ export class FakeServer {
     };
   }
 
+  private whole(): LibraryResponse {
+    if (this.tooMany || this.pageSize > 0) return { v: 1, complete: false };
+    const list = this.listed(new URLSearchParams());
+    const names = <T>(values: T[]) => [...new Set(values)];
+    const tags = names(list.flatMap((file) => file.tags));
+    const types = names(list.map((file) => file.mime_type));
+    const owners = names(list.flatMap((file) => file.owner_id ?? []));
+    const each = <T>(read: (file: FileMetadata) => T) => list.map(read);
+    return {
+      v: 1,
+      complete: true,
+      tags,
+      types,
+      owners,
+      files: {
+        id: each((file) => file.id),
+        name: each((file) => file.name),
+        size: each((file) => file.size),
+        type: each((file) => types.indexOf(file.mime_type)),
+        owner: each((file) => owners.indexOf(file.owner_id ?? "")),
+        access: each((file) =>
+          ["public", "protected", "private"].indexOf(file.visibility),
+        ),
+        archive: each((file) => (file.archive ? 1 : 0)),
+        created: each((file) => Date.parse(file.created_at)),
+        updated: each((file) => Date.parse(file.updated_at)),
+        tags: each((file) => file.tags.map((tag) => tags.indexOf(tag))),
+        width: each((file) => file.stored_image?.width ?? 0),
+        height: each((file) => file.stored_image?.height ?? 0),
+        version: each((file) => file.stored_image?.version ?? ""),
+        color: each((file) =>
+          file.color ? Number.parseInt(file.color.slice(1), 16) : -1,
+        ),
+        duration: each((file) =>
+          file.duration == null ? -1 : file.duration * 1000,
+        ),
+      },
+    };
+  }
+
   private change(file: FileMetadata, body: Record<string, unknown>) {
     this.edits += 1;
     const tags = body.tags as
@@ -268,6 +313,7 @@ export class FakeServer {
         ? json(200, { users: this.users })
         : problem(403, "Administrator access is required");
     if (path === "/api/tags") return json(200, this.summary(params));
+    if (path === "/api/library") return json(200, this.whole());
     if (path === "/api/files" && method === "GET") {
       const files = this.listed(params);
       const from = Number(params.get("cursor")?.slice(1) ?? 0);
@@ -283,7 +329,8 @@ export class FakeServer {
       );
       if (!file || !this.visible(file))
         return problem(404, "File was not found");
-      if (method === "GET") return json(200, file);
+      if (method === "GET")
+        return json(200, { ...file, ...this.onlyAlone.get(file.id) });
       if (this.viewer.role !== "admin" && file.owner_id !== this.viewer.id)
         return problem(403, "Only the owner can change this file");
       if (method === "PATCH")

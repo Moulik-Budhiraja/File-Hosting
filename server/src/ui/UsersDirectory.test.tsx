@@ -184,6 +184,10 @@ test("selecting a person opens a panel beside the list, and Escape closes it", a
   expect(open.getAttribute("aria-expanded")).toBe("true");
   expect(window.location.search).toBe("?sel=u-sam");
   expect(within(panel).getByText("1 device")).toBeTruthy();
+  // The list has no room for this while the panel is there.
+  expect(
+    within(panel).getByText("Last active").nextElementSibling!.textContent,
+  ).toMatch(/^July 31/);
   expect(
     within(panel).getByRole("button", { name: "Disable account" }),
   ).toBeTruthy();
@@ -276,6 +280,43 @@ test("the filters live in the URL and narrow the list", async () => {
   // Everyone is the default, so it is not written.
   await userEvent.click(screen.getByRole("button", { name: "Everyone" }));
   expect(window.location.search).toBe("");
+});
+
+test("someone alone has nobody to filter, unless the link asks for it", async () => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(routes({ users: () => json(200, { users: [admin] }) })),
+  );
+  const { unmount } = renderDirectory();
+  await screen.findByRole("button", { name: "ops-admin" });
+  expect(screen.queryByRole("group", { name: "Show" })).toBeNull();
+  unmount();
+
+  window.history.replaceState(null, "", "/users?scope=members");
+  renderDirectory();
+  await screen.findByText("No accounts match.");
+  await userEvent.click(
+    within(screen.getByRole("group", { name: "Show" })).getByRole("button", {
+      name: "Everyone",
+    }),
+  );
+  expect(await screen.findByRole("button", { name: "ops-admin" })).toBeTruthy();
+  // It was just used, so it does not disappear from under the pointer.
+  expect(screen.getByRole("group", { name: "Show" })).toBeTruthy();
+});
+
+test("whoever is open stays open when the filter leaves nobody to list", async () => {
+  window.history.replaceState(null, "", "/users?scope=disabled&sel=u-sam");
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(routes({ users: () => json(200, { users: [admin, member] }) })),
+  );
+  renderDirectory();
+  await screen.findByText("No accounts match.");
+  const panel = screen.getByRole("complementary", { name: "sam-ops" });
+  await userEvent.click(within(panel).getByRole("button", { name: "Close" }));
+  expect(screen.queryByRole("complementary")).toBeNull();
+  expect(window.location.search).toBe("?scope=disabled");
 });
 
 test("filters, search and the open person come back from the URL", async () => {
@@ -892,6 +933,33 @@ test("a stale users response never overwrites a newer reload", async () => {
   );
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   expect(screen.queryByText("intern-2025")).toBeNull();
+});
+
+test("a failed copy of a password is said beside Done, and Escape then warns before it closes", async () => {
+  vi.stubGlobal("fetch", vi.fn(routes()));
+  renderDirectory();
+  await openPerson("sam-ops");
+  await userEvent.click(screen.getByRole("button", { name: "Reset password" }));
+  await userEvent.click(
+    within(screen.getByRole("dialog")).getByRole("button", {
+      name: "Reset password",
+    }),
+  );
+  await screen.findByRole("dialog", { name: "Password for sam-ops" });
+  const writeText = vi.fn().mockRejectedValue(new Error("denied"));
+  vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
+  const message = () => screen.getByRole("alert").textContent;
+  const actions = screen.getByRole("button", { name: "Done" }).parentElement!;
+
+  await userEvent.keyboard("{Escape}");
+  expect(message()).toBe("Confirm storage before closing.");
+  await userEvent.click(screen.getByRole("button", { name: "Copy" }));
+  expect(message()).toBe("Copy failed. Select the value and copy it manually.");
+  expect(actions.contains(screen.getByRole("alert"))).toBe(true);
+  await userEvent.keyboard("{Escape}");
+  expect(message()).toBe("Confirm storage before closing.");
+  await userEvent.click(screen.getByRole("checkbox"));
+  expect(screen.queryByRole("alert")).toBeNull();
 });
 
 test("a last-admin refusal from the server explains itself and leads to the members", async () => {

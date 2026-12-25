@@ -18,12 +18,13 @@ import { PageHead } from "./ConsoleShell";
 import { Dialog } from "./Dialog";
 import { Icon } from "./icons";
 import {
+  DialogText,
   Loading,
   LoadFailed,
   replaceParams,
   SearchBox,
+  Segments,
   StaleToast,
-  Tabs,
   useAnswer,
   useDates,
   useSearchText,
@@ -98,8 +99,8 @@ function KeyTable({
   const dates = useDates();
   return (
     <div className="rows" aria-busy={busy}>
-      {/* Roles are spelled out because on a phone CSS stacks the cells, and
-          browsers then stop treating them as a table. */}
+      {/* Roles are spelled out because CSS lays the cells out, and browsers
+          then stop treating them as a table. */}
       <table role="table" className="row-table key-table">
         <thead role="rowgroup">
           <tr role="row">
@@ -111,7 +112,7 @@ function KeyTable({
                 Owner
               </th>
             ) : null}
-            <th role="columnheader" scope="col" className="key-mask">
+            <th role="columnheader" scope="col" className="cell-under key-mask">
               Key
             </th>
             <th role="columnheader" scope="col" className="key-used">
@@ -138,7 +139,7 @@ function KeyTable({
                     {owner}
                   </td>
                 ) : null}
-                <td role="cell" className="key-mask">
+                <td role="cell" className="cell-under key-mask">
                   {maskKey(key.prefix, key.last_four)}
                 </td>
                 <td
@@ -309,12 +310,12 @@ export function ApiKeysView() {
 
   // Once shown, these stay: a search that leaves two keys of one person must
   // not take away the search box or a column.
-  const shown = useRef({ search: false, owners: false, tabs: false }).current;
+  const shown = useRef({ search: false, owners: false, filter: false }).current;
   shown.search ||= search !== "" || totals.total >= SEARCH_FROM;
   shown.owners ||= keys.some(
     (key) => key.owner_username && key.owner_username !== user.username,
   );
-  shown.tabs ||= isAdmin && (!aggregate || shown.owners);
+  shown.filter ||= isAdmin && (!aggregate || shown.owners);
   const owners = aggregate && shown.owners;
 
   const paged = aggregate && (prevCursors.length > 0 || !!data?.next_cursor);
@@ -379,7 +380,10 @@ export function ApiKeysView() {
       if (isApiError(error) && error.status < 500) {
         mark("rejected", sentence(error.message));
       } else {
-        mark("failed");
+        mark(
+          "failed",
+          "This key may not be active, because the activation wasn't confirmed. It cannot authenticate until activated.",
+        );
       }
     }
   }
@@ -466,7 +470,11 @@ export function ApiKeysView() {
         (current) => current && { ...current, copied: true, copyFailed: false },
       );
     } catch {
-      setSecret((current) => current && { ...current, copyFailed: true });
+      // The newest message is the one to read. Escape warns again after it.
+      setSecret(
+        (current) =>
+          current && { ...current, copyFailed: true, closeWarned: false },
+      );
     }
   }
 
@@ -620,6 +628,21 @@ export function ApiKeysView() {
   return (
     <div className="page">
       <PageHead title="API keys">
+        {shown.filter ? (
+          <Segments
+            className="page-filter"
+            label="Key owner filter"
+            options={OWNERS}
+            value={aggregate ? "all" : "mine"}
+            onChange={(scope) =>
+              replaceParams({
+                scope: scope === "mine" ? "mine" : null,
+                cursor: null,
+                prev: null,
+              })
+            }
+          />
+        ) : null}
         {shown.search ? (
           <SearchBox
             label={aggregate ? "Search key name or owner" : "Search key name"}
@@ -629,21 +652,6 @@ export function ApiKeysView() {
         ) : null}
         {newKey}
       </PageHead>
-
-      {shown.tabs ? (
-        <Tabs
-          label="Key owner filter"
-          options={OWNERS}
-          value={aggregate ? "all" : "mine"}
-          onChange={(scope) =>
-            replaceParams({
-              scope: scope === "mine" ? "mine" : null,
-              cursor: null,
-              prev: null,
-            })
-          }
-        />
-      ) : null}
 
       {!data || (!settled && keys.length === 0) ? (
         error && !badCursor ? (
@@ -754,7 +762,7 @@ export function ApiKeysView() {
           onClose={() => setCreateOpen(false)}
         >
           <form onSubmit={submitCreate} noValidate>
-            <div className="field">
+            <div className="field field-checked">
               <label className="label" htmlFor={nameId}>
                 Name
               </label>
@@ -781,7 +789,7 @@ export function ApiKeysView() {
             <div className="dialog-actions">
               <button
                 type="button"
-                className="button"
+                className="button button-plain"
                 disabled={creating}
                 onClick={() => setCreateOpen(false)}
               >
@@ -805,7 +813,11 @@ export function ApiKeysView() {
           busy={secret.activation === "activating" || secret.canceling}
           onClose={closeSecret}
         >
-          <p>Copy now. You won’t see it again.</p>
+          <DialogText
+            error={secret.cancellationError ?? secret.activationError}
+          >
+            Copy now. You won’t see it again.
+          </DialogText>
           <div className="secret-block">
             <code className="secret-value">{secret.secret}</code>
             <button
@@ -817,11 +829,6 @@ export function ApiKeysView() {
               {secret.copied ? "Copied" : "Copy"}
             </button>
           </div>
-          {secret.copyFailed ? (
-            <p className="field-error" role="alert">
-              Copy failed. Select the key text and copy it manually.
-            </p>
-          ) : null}
           <label className="checkbox-row">
             <input
               type="checkbox"
@@ -832,6 +839,7 @@ export function ApiKeysView() {
                 setSecret({
                   ...secret,
                   acked,
+                  copyFailed: false,
                   closeWarned: false,
                 });
                 if (acked && secret.activation === "pending") {
@@ -841,34 +849,27 @@ export function ApiKeysView() {
             />
             I&apos;ve stored this key
           </label>
-          {secret.activation === "rejected" ? (
-            <p className="field-error" role="alert">
-              {secret.activationError}
-            </p>
-          ) : secret.activation === "failed" ? (
-            <p className="field-error" role="alert">
-              This key may not be active, because the activation wasn&apos;t
-              confirmed. It cannot authenticate until activated.
-            </p>
-          ) : null}
-          {secret.cancellationError ? (
-            <p className="field-error" role="alert">
-              {secret.cancellationError}
-            </p>
-          ) : null}
-          {secret.closeWarned && !secret.acked ? (
-            <p className="field-error" role="alert">
-              Confirm storage before closing.
-            </p>
-          ) : null}
           <div className="dialog-actions">
-            <p className="muted dialog-status" role="status">
-              {secret.activation === "activating"
-                ? "Activating key…"
-                : secret.activation === "active" && secret.acked
-                  ? "Key active, ready to use"
-                  : null}
-            </p>
+            <div className="dialog-status">
+              <p className="muted" role="status">
+                {secret.activation === "activating"
+                  ? "Activating key…"
+                  : secret.activation === "active" &&
+                      secret.acked &&
+                      !secret.copyFailed
+                    ? "Key active, ready to use"
+                    : null}
+              </p>
+              {secret.closeWarned && !secret.acked ? (
+                <p className="field-error" role="alert">
+                  Confirm storage before closing.
+                </p>
+              ) : secret.copyFailed ? (
+                <p className="field-error" role="alert">
+                  Copy failed. Select the key text and copy it manually.
+                </p>
+              ) : null}
+            </div>
             {secret.activation === "failed" ? (
               <button
                 type="button"
@@ -914,23 +915,18 @@ export function ApiKeysView() {
           busy={reconciling}
           onClose={() => setReconcileTarget(null)}
         >
-          <p>
+          <DialogText error={reconcileError}>
             Stored it? Activate. Otherwise cancel. Pending keys cannot sign in
             and expire
             {reconcileTarget.pending_expires_at
               ? ` ${dates.exact(reconcileTarget.pending_expires_at)}`
               : ""}
             .
-          </p>
-          {reconcileError ? (
-            <p className="field-error" role="alert">
-              {reconcileError}
-            </p>
-          ) : null}
+          </DialogText>
           <div className="dialog-actions">
             <button
               type="button"
-              className="button"
+              className="button button-plain"
               disabled={reconciling}
               onClick={() => setReconcileTarget(null)}
             >
@@ -969,20 +965,15 @@ export function ApiKeysView() {
           busy={revoking}
           onClose={() => setRevokeTarget(null)}
         >
-          <p>
+          <DialogText error={revokeError}>
             {revokeTarget.status === "pending"
               ? "This key is inactive. Cancelling removes it."
               : "Requests with this key fail immediately. This cannot be undone."}
-          </p>
-          {revokeError ? (
-            <p className="field-error" role="alert">
-              {revokeError}
-            </p>
-          ) : null}
+          </DialogText>
           <div className="dialog-actions">
             <button
               type="button"
-              className="button"
+              className="button button-plain"
               disabled={revoking}
               onClick={() => setRevokeTarget(null)}
             >

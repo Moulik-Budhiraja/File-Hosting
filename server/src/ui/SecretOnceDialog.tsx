@@ -41,6 +41,8 @@ export function SecretOnceDialog({
       setCopyFailed(false);
     } catch {
       setCopyFailed(true);
+      // The newest message is the one to read. Escape warns again after it.
+      setCloseWarned(false);
     }
   }
 
@@ -53,28 +55,30 @@ export function SecretOnceDialog({
           {copied ? "Copied" : "Copy"}
         </button>
       </div>
-      {copyFailed ? (
-        <p className="field-error" role="alert">
-          Copy failed. Select the value and copy it manually.
-        </p>
-      ) : null}
       <label className="checkbox-row">
         <input
           type="checkbox"
           checked={acked}
           onChange={(event) => {
             setAcked(event.target.checked);
+            setCopyFailed(false);
             setCloseWarned(false);
           }}
         />
         {acknowledgement}
       </label>
-      {closeWarned && !acked ? (
-        <p className="field-error" role="alert">
-          Confirm storage before closing.
-        </p>
-      ) : null}
       <div className="dialog-actions">
+        <div className="dialog-status">
+          {closeWarned && !acked ? (
+            <p className="field-error" role="alert">
+              Confirm storage before closing.
+            </p>
+          ) : copyFailed ? (
+            <p className="field-error" role="alert">
+              Copy failed. Select the value and copy it manually.
+            </p>
+          ) : null}
+        </div>
         <button
           type="button"
           className="button button-primary"

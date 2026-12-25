@@ -100,10 +100,36 @@ describe("moving between pages", () => {
     expect(scrolled).toHaveBeenLastCalledWith(0, 640);
   });
 
+  test("files and tags each keep their place, and a newly opened tag starts at its top", async () => {
+    const scrolled = vi.fn();
+    window.scrollTo = scrolled;
+    await openConsole(
+      new FakeServer([makeFile("a.zip", { tags: ["bcu"] }), makeFile("b.zip")]),
+    );
+    const at = (y: number) => {
+      window.scrollY = y;
+      fireEvent.scroll(window);
+    };
+    at(640);
+    await follow("Tags");
+    expect(scrolled).toHaveBeenLastCalledWith(0, 0);
+    expect(document.title).toBe("Tags");
+    at(300);
+    await follow(/^bcu, 1 file$/u);
+    expect(scrolled).toHaveBeenLastCalledWith(0, 0);
+    expect(document.title).toBe("bcu");
+    at(20);
+    await goBack();
+    expect(scrolled).toHaveBeenLastCalledWith(0, 300);
+    await goBack();
+    expect(scrolled).toHaveBeenLastCalledWith(0, 640);
+    window.scrollY = 0;
+  });
+
   test("starting in the settings, the files load once they are opened", async () => {
     const server = withSettings(new FakeServer([makeFile("a.zip")]));
     await openConsole(server, "/account");
-    expect(server.sent("GET", "/api/files")).toEqual([]);
+    expect(server.requests).toEqual([]);
     await follow("Files");
     expect(window.location.pathname).toBe("/files");
     expect(shownFiles()).toEqual(["a.zip"]);
@@ -127,7 +153,6 @@ describe("who sees what", () => {
   test("an admin is offered every page", async () => {
     await openConsole(withSettings(new FakeServer([])), "/account");
     expect(settingsLinks()).toEqual([
-      "Files",
       "Account",
       "API keys",
       "People",
@@ -138,7 +163,7 @@ describe("who sees what", () => {
   test("a member is never offered or shown the admin pages", async () => {
     const server = withSettings(new FakeServer([], { viewer: sam }));
     await openConsole(server, "/account");
-    expect(settingsLinks()).toEqual(["Files", "Account", "API keys"]);
+    expect(settingsLinks()).toEqual(["Account", "API keys"]);
     for (const path of ["/users", "/system"]) {
       cleanup();
       server.requests.length = 0;
@@ -150,7 +175,7 @@ describe("who sees what", () => {
     }
     await follow("Go back");
     expect(window.location.pathname).toBe("/files");
-    expect(title()).toBe("My files");
+    expect(title()).toBe("Files");
   });
 });
 
@@ -185,7 +210,7 @@ describe("another person signs in elsewhere", () => {
       [makeFile("sams.zip", { owner_id: sam.id })],
       { viewer: sam },
     );
-    const slow = server.hold("GET", "/api/files");
+    const slow = server.hold("GET", "/api/library");
     await openConsole(server, "/files", { responses: {} });
     expect(slow.asked()).toBe(true);
     await signInElsewhere(server, kim);
@@ -208,7 +233,7 @@ describe("another person signs in elsewhere", () => {
     });
     expect(server.sent("GET", "/api/auth/me")).toHaveLength(1);
     expect(shownFiles()).toEqual([]);
-    expect(server.sent("GET", "/api/files")).toHaveLength(1);
+    expect(server.sent("GET", "/api/library")).toHaveLength(1);
   });
 
   test("an admin made a member loses the admin's files and pages at once", async () => {
@@ -306,7 +331,8 @@ describe("while someone else signs in on another tab", () => {
     ]);
     const { leaveTo } = await openConsole(server, `/files?sel=${file.id}`);
     const slow = server.hold("PATCH", `/api/files/${file.id}`);
-    fireEvent.click(screen.getByRole("radio", { name: "Private" }));
+    fireEvent.click(screen.getByRole("button", { name: "Details" }));
+    fireEvent.click(screen.getByRole("radio", { name: "Only you" }));
     await settle();
     expect(slow.asked()).toBe(true);
     await signInElsewhere(server, sam);
@@ -457,6 +483,7 @@ describe("dates", () => {
     ).toBeTruthy();
     clickFile("a.zip");
     await settle();
+    fireEvent.click(screen.getByRole("button", { name: "Details" }));
     expect(screen.getByText(/^Dec 31, 2026, /u)).toBeTruthy();
   });
 });

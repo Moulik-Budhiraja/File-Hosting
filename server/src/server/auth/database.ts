@@ -2133,6 +2133,24 @@ export class AuthRepository {
       : null;
   }
 
+  /** Whose session it is or was, and whether someone ended it. Null once its
+   * row is gone: a sign-in by anyone removes all that have ended. */
+  async sessionHolder(
+    token: string,
+  ): Promise<{ userId: string; revoked: boolean } | null> {
+    const result = await this.client.execute({
+      sql: "SELECT user_id, revoked_at FROM sessions WHERE token_digest = ?",
+      args: [digest(token)],
+    });
+    const row = result.rows[0];
+    return row
+      ? {
+          userId: stringColumn(row, "user_id"),
+          revoked: row.revoked_at !== null,
+        }
+      : null;
+  }
+
   async revokeSession(token: string, now = new Date()): Promise<void> {
     await this.safeExecute({
       sql: "UPDATE sessions SET revoked_at = ? WHERE token_digest = ? AND revoked_at IS NULL",
