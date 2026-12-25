@@ -33,6 +33,7 @@ import {
 import { ResponseCache, ResponseCacheContext } from "@/lib/response-cache";
 import { uploadsAreUnfinished } from "@/lib/uploads";
 import { onSessionReplaced, settleSession } from "@/lib/api";
+import { clickWasHeard } from "@/lib/early-click";
 
 import {
   AdminGate,
@@ -194,7 +195,10 @@ function Workspace({
   return (
     <ResponseCacheContext.Provider value={cache}>
       <SideContext.Provider value={openSide}>
-        <div className="console">
+        <div
+          className="console"
+          onClickCapture={(event) => clickWasHeard(event.nativeEvent)}
+        >
           {visited ? (
             <Library
               active={inFiles}

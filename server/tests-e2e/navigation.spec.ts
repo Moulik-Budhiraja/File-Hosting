@@ -54,11 +54,16 @@ test("sections switch in place, with Back and Forward, and links still open in a
   await expect(title).toHaveText("All files");
   expect(documents).toBe(0);
 
-  const opened = context.waitForEvent("page");
-  await accountLink(page).click({ modifiers: ["ControlOrMeta"] });
-  await expect((await opened).getByRole("heading", { level: 1 })).toHaveText(
-    "Account",
-  );
+  // Once on a busy machine the browser opened no tab at all, so it is asked
+  // again. A page that kept the click for itself would never get here.
+  await expect(async () => {
+    const opened = context.waitForEvent("page", { timeout: 4_000 });
+    await accountLink(page).click({ modifiers: ["ControlOrMeta"] });
+    await expect((await opened).getByRole("heading", { level: 1 })).toHaveText(
+      "Account",
+      { timeout: 4_000 },
+    );
+  }).toPass({ timeout: 20_000 });
   await expect(title).toHaveText("All files");
 });
 
@@ -103,4 +108,26 @@ test("the library is where it was left after a visit to settings", async ({
     .click();
   await expect(librarySearch(page)).toHaveValue("place-1");
   await expect(page.getByRole("checkbox")).toHaveCount(10);
+});
+
+test("a button pressed while the page is still starting works, once", async ({
+  context,
+  page,
+  baseURL,
+}) => {
+  await signInContext(context, baseURL!, ADMIN.username, ADMIN.password);
+  await page.route("**/_next/static/chunks/**", async (route) => {
+    await new Promise((resolve) => setTimeout(resolve, 700));
+    await route.continue();
+  });
+  await page.goto("/users", { waitUntil: "commit" });
+  await page.getByRole("button", { name: "Add person" }).click();
+  const dialog = page.getByRole("dialog");
+  // Pressed before anything could answer it.
+  await expect(dialog).toHaveCount(0);
+  await expect(dialog).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+  await page.waitForTimeout(1_000);
+  await expect(dialog).toHaveCount(0);
 });

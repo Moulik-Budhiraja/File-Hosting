@@ -3,6 +3,7 @@
 import { createContext, useContext, useEffect, useRef } from "react";
 
 import { useAuth } from "@/lib/auth-context";
+import { makeEarlyClick } from "@/lib/early-click";
 import { navigate } from "@/lib/location";
 
 import { Icon } from "./icons";
@@ -59,6 +60,8 @@ export function PageHead({
   children?: React.ReactNode;
 }) {
   const openSide = useContext(SideContext);
+  // Every page has a head, and its buttons work once this runs.
+  useEffect(makeEarlyClick, []);
   return (
     <header className="page-head">
       <button

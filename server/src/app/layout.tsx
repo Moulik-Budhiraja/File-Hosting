@@ -4,6 +4,8 @@ import "@/styles/settings.css";
 
 import { type Metadata } from "next";
 
+import { KEEP_EARLY_CLICK } from "@/lib/early-click";
+
 export const metadata: Metadata = {
   title: "File hosting",
   description: "A small file hosting service for humans and agents",
@@ -15,7 +17,10 @@ export default function RootLayout({
 }: Readonly<{ children: React.ReactNode }>) {
   return (
     <html lang="en">
-      <body>{children}</body>
+      <body>
+        <script dangerouslySetInnerHTML={{ __html: KEEP_EARLY_CLICK }} />
+        {children}
+      </body>
     </html>
   );
 }
