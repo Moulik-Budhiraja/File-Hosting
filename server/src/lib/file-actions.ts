@@ -121,10 +121,9 @@ export async function changeTag(
   tag: string,
 ): Promise<string | null> {
   const adding = operation === "add";
-  const affected = files.filter((file) => hasTag(file, tag) !== adding);
-  const problem = outcome(
+  return outcome(
     await Promise.all(
-      affected.map((file) =>
+      files.map((file) =>
         edit(
           store,
           file,
@@ -143,7 +142,6 @@ export async function changeTag(
     ),
     "changed",
   );
-  return problem;
 }
 
 export function transferTo(

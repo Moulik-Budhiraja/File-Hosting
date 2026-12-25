@@ -241,6 +241,23 @@ test("a file opened up elsewhere is made private with the others", async () => {
   ]);
 });
 
+test("a file that lost its tag elsewhere is tagged with the others", async () => {
+  const [a, b] = [makeFile("a", { tags: ["trip"] }), makeFile("b")];
+  const server = new FakeServer([a, b]);
+  await openConsole(server);
+  server.files = [
+    { ...a, tags: [], updated_at: "2030-01-01T00:00:00.000Z" },
+    b,
+  ];
+  fireEvent.keyDown(document.body, { key: "a", metaKey: true });
+  const bar = within(screen.getByRole("toolbar"));
+  fireEvent.click(bar.getByRole("button", { name: "Tags" }));
+  await settle();
+  fireEvent.click(screen.getByRole("menuitemcheckbox", { name: "trip" }));
+  await settle();
+  expect(server.files.map((each) => each.tags)).toEqual([["trip"], ["trip"]]);
+});
+
 test("of many files, what is said about one is not said about the rest", async () => {
   const server = new FakeServer(many(3));
   await openConsole(server);

@@ -322,13 +322,13 @@ test("a file dragged out of the window carries its link and itself", async () =>
 });
 
 describe("changing many files", () => {
-  test("a tag goes on those that lack it, and what failed is said", async () => {
+  test("a tag goes on all of them, and what failed is said", async () => {
     const server = new FakeServer([
       makeFile("a", { tags: ["bcu"] }),
       makeFile("b"),
       makeFile("c"),
     ]);
-    const [, b, c] = server.files;
+    const [a, b, c] = server.files;
     server.answer("PATCH", `/api/files/${c!.id}`, () => problem(409, "Locked"));
     await openConsole(server);
     key("a", { metaKey: true });
@@ -342,10 +342,11 @@ describe("changing many files", () => {
     fireEvent.click(choice);
     await settle();
     expect(patches(server)).toEqual([
+      [a!.id, "add", "bcu"],
       [b!.id, "add", "bcu"],
       [c!.id, "add", "bcu"],
     ]);
-    expect(screen.getByText(/^1 of 2 files weren't changed/u)).toBeTruthy();
+    expect(screen.getByText(/^1 of 3 files weren't changed/u)).toBeTruthy();
     expect(
       screen.getByRole("region", { name: "Untagged, Today" }),
     ).toBeTruthy();

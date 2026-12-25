@@ -233,7 +233,12 @@ export class FakeServer {
       tags: !tags
         ? file.tags
         : tags.operation === "add"
-          ? [...file.tags, ...tags.values].sort()
+          ? [
+              ...file.tags,
+              ...tags.values.filter(
+                (each) => !file.tags.map(lower).includes(lower(each)),
+              ),
+            ].sort()
           : file.tags.filter(
               (each) => !tags.values.map(lower).includes(lower(each)),
             ),

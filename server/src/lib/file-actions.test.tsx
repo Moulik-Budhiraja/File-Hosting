@@ -319,7 +319,7 @@ describe("access", () => {
 });
 
 describe("tags", () => {
-  test("adding skips files that have it, whatever the capitals", async () => {
+  test("adding leaves one tag, whatever the capitals", async () => {
     const [has, lacks] = [
       makeFile("a.zip", { tags: ["BCU"] }),
       makeFile("b.zip", { tags: ["z"] }),
@@ -327,8 +327,10 @@ describe("tags", () => {
     const { server, store } = await start([has, lacks]);
     expect(await changeTag(store, [has, lacks], "add", "bcu")).toBeNull();
     expect(server.sent("PATCH").map(({ url, body }) => [url, body])).toEqual([
+      [path(has), { tags: { operation: "add", values: ["bcu"] } }],
       [path(lacks), { tags: { operation: "add", values: ["bcu"] } }],
     ]);
+    expect(store.find(has.id)?.tags).toEqual(["BCU"]);
     expect(store.find(lacks.id)?.tags).toEqual(["bcu", "z"]);
   });
 
