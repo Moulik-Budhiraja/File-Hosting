@@ -494,6 +494,9 @@ describe("responsive PDF share page", () => {
               const [first, second] = lines.getClientRects();
               const ending = document.querySelector(".name-end")!;
               const box = ending.getBoundingClientRect();
+              const action = document
+                .querySelector(".raw-action")!
+                .getBoundingClientRect();
               return {
                 root: root!,
                 table: table!,
@@ -503,10 +506,17 @@ describe("responsive PDF share page", () => {
                   document.querySelectorAll(".code-scroll pre")[1]!
                     .clientHeight,
                 taskShift: first!.left - second!.left,
-                ending: { left: box.left, right: box.right },
-                action: document
-                  .querySelector(".raw-action")!
-                  .getBoundingClientRect().left,
+                ending: {
+                  left: box.left,
+                  right: box.right,
+                  bottom: box.bottom,
+                },
+                action: {
+                  left: action.left,
+                  top: action.top,
+                  bottom: action.bottom,
+                },
+                screen: innerHeight,
               };
             }, html),
           );
@@ -517,7 +527,14 @@ describe("responsive PDF share page", () => {
           assert.equal(metrics.threeLines, 3 * 20 + 2 * 18, label);
           assert.ok(Math.abs(metrics.taskShift) < 2, label);
           assert.ok(metrics.ending.left > 0, label);
-          assert.ok(metrics.ending.right < metrics.action, label);
+          assert.ok(metrics.ending.right < width, label);
+          // Beside the name with a mouse, in a row of its own on a phone.
+          if (width <= 768) {
+            assert.ok(metrics.ending.bottom < metrics.action.top, label);
+            assert.ok(metrics.action.bottom <= metrics.screen, label);
+          } else {
+            assert.ok(metrics.ending.right < metrics.action.left, label);
+          }
         } finally {
           await bounded(`${label}: page cleanup`, page.close());
         }

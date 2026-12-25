@@ -11,6 +11,15 @@ function weakTag(tag: string): string {
   return tag.startsWith("W/") ? tag.slice(2) : tag;
 }
 
+/** Whether the client already holds this answer. */
+export function matchesIfNoneMatch(request: Request, etag: string): boolean {
+  const held = splitEtags(request.headers.get("if-none-match"));
+  return (
+    held.includes("*") ||
+    held.some((candidate) => weakTag(candidate) === weakTag(etag))
+  );
+}
+
 export function evaluatePreconditions(
   request: Request,
   etag: string,
@@ -40,11 +49,7 @@ export function evaluatePreconditions(
     }
   }
 
-  const ifNoneMatch = splitEtags(request.headers.get("if-none-match"));
-  if (
-    ifNoneMatch.includes("*") ||
-    ifNoneMatch.some((candidate) => weakTag(candidate) === weakTag(etag))
-  ) {
+  if (matchesIfNoneMatch(request, etag)) {
     return {
       status: request.method === "GET" || request.method === "HEAD" ? 304 : 412,
       allowRange: false,

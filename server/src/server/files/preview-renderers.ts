@@ -1009,7 +1009,7 @@ const FRAME_EDGE = 1_600;
  */
 export async function deriveVideoFrame(
   input: RendererInput,
-): Promise<Buffer | null> {
+): Promise<{ frame: Buffer; seconds: number } | null> {
   try {
     return await withVerifiedSnapshot(input, async (sourcePath) => {
       const { duration, width, height } = await probeMedia(input, sourcePath);
@@ -1048,7 +1048,10 @@ export async function deriveVideoFrame(
         );
       const frame = await frameAt(Math.min(1, duration / 10));
       // A one-frame video has nothing after its first instant.
-      return frame.length > 0 ? frame : await frameAt(0);
+      return {
+        frame: frame.length > 0 ? frame : await frameAt(0),
+        seconds: duration,
+      };
     });
   } catch {
     return null;

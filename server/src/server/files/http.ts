@@ -1,9 +1,8 @@
 import { AppError, isAppError } from "./errors";
 
-export function json(data: unknown, init?: ResponseInit): Response {
-  const headers = new Headers(init?.headers);
+export function apiHeaders(init?: HeadersInit): Headers {
+  const headers = new Headers(init);
   headers.set("content-type", "application/json; charset=utf-8");
-  headers.set("cache-control", "no-store");
   headers.set(
     "content-security-policy",
     "default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
@@ -11,6 +10,12 @@ export function json(data: unknown, init?: ResponseInit): Response {
   headers.set("referrer-policy", "no-referrer");
   headers.set("x-content-type-options", "nosniff");
   headers.set("x-frame-options", "DENY");
+  return headers;
+}
+
+export function json(data: unknown, init?: ResponseInit): Response {
+  const headers = apiHeaders(init?.headers);
+  headers.set("cache-control", "no-store");
   return new Response(JSON.stringify(data), { ...init, headers });
 }
 

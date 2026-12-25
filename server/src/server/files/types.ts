@@ -37,6 +37,9 @@ export interface FileMetadata {
   archive: ArchiveType;
   created_at: string;
   updated_at: string;
+  stored_image?: StoredImage | null;
+  color?: string | null;
+  duration?: number | null;
 }
 
 export const FILE_KINDS = ["image", "video", "other"] as const;
@@ -45,6 +48,40 @@ export type FileKind = (typeof FILE_KINDS)[number];
 export interface ImageSize {
   width: number;
   height: number;
+}
+
+/** The largest stored copy. Its version changes whenever they are made again. */
+export interface StoredImage extends ImageSize {
+  version: string;
+}
+
+/** What a list can show of a file before the file itself arrives. */
+export interface FileMedia {
+  storedImage: StoredImage | null;
+  /** Average colour of the picture, as 0xRRGGBB. */
+  color: number | null;
+  durationMs: number | null;
+}
+
+/** What reading a file or its stored copies has turned up. */
+export interface MediaFindings {
+  fileId: string;
+  /** The stored copy it was read from says when to read again. */
+  color?: { value: number | null; from: string };
+  duration?: { ms: number | null };
+  /** When to try again, if something could not be read. */
+  retryAt?: string;
+}
+
+/** A file with something left to read. */
+export interface UnreadMedia {
+  fileId: string;
+  storageKey: string;
+  /** The stored copy that still has to give its colour. */
+  thumbnail: { storageKey: string; size: number; sha256: string } | null;
+  wantsDuration: boolean;
+  /** How often reading it has failed. */
+  attempts: number;
 }
 
 export interface TagSummary {
@@ -80,8 +117,7 @@ export interface ListFilesOptions {
 
 export interface ListFilesResult {
   files: StoredFile[];
-  /** Largest stored copy by file id. Files without one are absent. */
-  storedImages: Map<string, ImageSize>;
+  media: Map<string, FileMedia>;
   nextCursor: string | null;
 }
 

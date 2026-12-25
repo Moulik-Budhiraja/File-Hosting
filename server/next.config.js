@@ -95,11 +95,12 @@ const config = {
       { source: "/:path*", headers: globalSecurityHeaders },
       { source: "/", headers: appSecurityHeaders },
       {
-        source: "/(login|files|users|keys|account|system|overview|more)",
+        source: "/(login|files|tags|users|keys|account|system|overview|more)",
         headers: appSecurityHeaders,
       },
       {
-        source: "/(login|files|users|keys|account|system|overview|more)/:path*",
+        source:
+          "/(login|files|tags|users|keys|account|system|overview|more)/:path*",
         headers: appSecurityHeaders,
       },
       { source: "/api/:path*", headers: apiSecurityHeaders },

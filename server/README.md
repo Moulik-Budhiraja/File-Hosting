@@ -45,7 +45,9 @@ matching bcrypt's input limit.
   set/read/rotate/clear path derives the same canonical name from
   `FS_PUBLIC_URL`; duplicate values or a request containing both names fail
   closed.
-- `POST /api/auth/logout` revokes the session immediately.
+- `POST /api/auth/logout` revokes the session immediately and has the browser
+  clear what it kept (`Clear-Site-Data: "cache"`). So do a sign-in that replaces
+  someone else's session and the `401` after a session was revoked.
 - `GET /api/auth/me` returns the current user or legacy-credential status.
 - Cookie-authenticated mutations require an `Origin` equal to the configured
   public origin. Bearer requests are not cookie-CSRF-sensitive.
@@ -155,10 +157,14 @@ digest permits indexed lookup. List endpoints never return the secret.
 - `GET /api/files` accepts `q`, `name` (SQLite glob), repeated `tag` filters
   (AND), `visibility`, `owner=me`, `limit`, and `cursor`.
 - `GET /api/files/{id}` returns metadata.
+- `GET /api/library` returns every file the caller may list in one compact
+  answer, and accepts `owner=me`.
 - `PATCH /api/files/{id}` updates visibility, tags, and/or `owner_id` (admin
   only).
 - `DELETE /api/files/{id}` removes metadata and bytes.
-- `GET|HEAD /raw/{id}` streams bytes and supports one byte range.
+- `GET|HEAD /raw/{id}` streams bytes and supports one byte range and
+  `If-None-Match`. With the current `?v=` version a signed-in browser may keep
+  the answer until its cookies change.
 - `GET /{id}` renders the preview.
 - `GET /healthz` checks SQLite and writable storage.
 

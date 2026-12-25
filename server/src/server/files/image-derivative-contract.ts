@@ -19,6 +19,12 @@ export const DERIVATIVE_PROFILE_NAMES = Object.freeze(
   Object.keys(DERIVATIVE_PROFILES) as DerivativeProfileName[],
 );
 
+/** Tells one making of a file's stored copies from the next. They are all
+ * written under the id of the attempt that made them. */
+export function derivativeVersion(storageKey: string): string {
+  return storageKey.split("/").at(-2)?.slice(0, 8) ?? "";
+}
+
 export const DERIVATIVE_IMAGE_MIME_TYPES: readonly string[] = Object.freeze([
   "image/avif",
   "image/gif",

@@ -2,8 +2,9 @@ import { Readable } from "node:stream";
 
 import { AppError } from "@/server/files/errors";
 import { errorResponse } from "@/server/files/http";
+import { matchesIfNoneMatch } from "@/server/files/http-conditional";
 import { parseRangeHeader } from "@/server/files/range";
-import { getViewableFile } from "@/server/files/request";
+import { getViewableFile, pictureCaching } from "@/server/files/request";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -32,20 +33,29 @@ async function respond(
       request,
       (await context.params).id,
     );
+    const stored = await service.getDerivative(file.id, "standard");
+    const caching = await pictureCaching(request, service, stored?.storageKey);
+    const etag = `"sha256-${file.sha256}"`;
+    // A browser that keeps it asks again after its cookies changed.
+    if (matchesIfNoneMatch(request, etag))
+      return new Response(null, {
+        status: 304,
+        headers: { ...caching, etag, "x-content-type-options": "nosniff" },
+      });
     sizeForRangeError = file.size;
     const range = parseRangeHeader(request.headers.get("range"), file.size);
     const contentLength = range ? range.end - range.start + 1 : file.size;
     const frameAncestors =
       file.mimeType === "application/pdf" ? "'self'" : "'none'";
     const headers = new Headers({
+      ...caching,
       "accept-ranges": "bytes",
-      "cache-control": "no-store",
       "content-disposition": contentDisposition(file.name),
       "content-length": String(contentLength),
       "x-file-length": String(contentLength),
       "content-security-policy": `sandbox; default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors ${frameAncestors}`,
       "content-type": file.mimeType,
-      etag: `"sha256-${file.sha256}"`,
+      etag,
       "referrer-policy": "no-referrer",
       "x-content-type-options": "nosniff",
     });

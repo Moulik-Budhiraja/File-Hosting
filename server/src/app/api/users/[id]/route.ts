@@ -1,5 +1,6 @@
 import {
   assertCsrf,
+  FORGET_KEPT_ANSWERS,
   jsonObject,
   publicUser,
   requireAdmin,
@@ -77,6 +78,11 @@ export async function PATCH(
     let user = await service.auth.getUser(id);
     if (!user) throw new AppError(404, "user_not_found", "User not found");
     const actorUserId = principal.source === "legacy" ? null : principal.userId;
+    const endsOwnSession =
+      principal.source === "session" &&
+      principal.userId === id &&
+      (body.active === false || body.password !== undefined);
+    const headers = endsOwnSession ? FORGET_KEPT_ANSWERS : undefined;
     if (body.role === "admin" || body.role === "member") {
       user = await service.auth.setRole(id, body.role, actorUserId);
     }
@@ -94,10 +100,13 @@ export async function PATCH(
           principal.source === "legacy" ? null : principal.userId,
           body.request_id,
         );
-        return json({
-          user: publicUser(outcome.user),
-          password_applied: outcome.applied,
-        });
+        return json(
+          {
+            user: publicUser(outcome.user),
+            password_applied: outcome.applied,
+          },
+          { headers },
+        );
       }
       user = await service.auth.setPassword(
         id,
@@ -107,7 +116,7 @@ export async function PATCH(
         actorUserId,
       );
     }
-    return json({ user: publicUser(user) });
+    return json({ user: publicUser(user) }, { headers });
   } catch (error) {
     return errorResponse(error);
   }

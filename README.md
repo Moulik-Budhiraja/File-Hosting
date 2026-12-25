@@ -38,6 +38,17 @@ per minute. Old images come first; videos and PDFs use the slots that are left,
 with at most two of their backfill jobs unfinished at any time. Backfill is
 automatic but never runs in the web server process.
 
+With the stored copies the worker records the picture's average colour and, for
+a video, its length. When the queue is empty it reads the same for files that
+don't have them yet, 25 at a time: files from before these were recorded, sound
+files, and videos too large for a stored copy. The colour comes from the stored
+thumbnail and the length from the original's own header (MP4, QuickTime, WebM,
+MP3, and WAV), so nothing is rendered. When the header of a new video doesn't
+give the whole length, the worker uses the one FFprobe measured while taking its
+still. A file that can't be read is tried five times, ten minutes apart, and
+then left without. All of this is kept in the `file_media` table, which versions
+from before it ignore.
+
 ## Configuration
 
 Copy the example and replace `FS_TOKEN` with a long random secret:
@@ -169,6 +180,7 @@ not found.
 | `POST /api/files`         | Stream a new upload with metadata and tags |
 | `GET /api/files`          | List or search entries                     |
 | `GET /api/files/{id}`     | Read one entry's metadata                  |
+| `GET /api/library`        | List every entry in one compact answer     |
 | `GET /api/tags`           | Count entries and bytes, in all and by tag |
 | `PATCH /api/files/{id}`   | Change tags or visibility                  |
 | `DELETE /api/files/{id}`  | Delete an entry and its stored object      |
@@ -182,11 +194,27 @@ not found.
 for up to 500, with a `next_cursor`. Narrow it with `q` (name or tag), `name`,
 `tag` (repeat it to require several), `untagged=true`, `kind` (`image`, `video`,
 or `other`), `visibility`, `archive`, and `owner=me`. Each entry carries
-`stored_image`, the pixel size of its largest stored WebP or `null`. Reading one
-entry adds `dimensions`, the pixel size of the original image.
+`stored_image`, the pixel size and `version` of its largest stored WebP; `color`,
+the average colour of that picture as `#rrggbb`; and `duration`, the length of a
+video or sound in seconds. Each is `null` when there is none or it isn't known
+yet. Reading one entry adds `dimensions`, the pixel size of the original image.
+
+`GET /api/library` returns everything the caller may list, newest first, or with
+`owner=me` everything they own. Each field is a list with one value per file, and
+tags, types, and owners are given as positions in lists of their own, so two
+thousand files take about 60 kB compressed. `created` and `updated` are
+milliseconds since 1970, `color` is a number, and `duration` is in milliseconds,
+with -1 for unknown. The answer has an `ETag`, and `If-None-Match` gets a `304`
+until something in it changes. With more than 20,000 files it is
+`{"v":1,"complete":false}`.
 
 HTML and SVG content is shown as escaped source on the preview page rather than
 executed. Other unsupported preview types are presented as downloads.
+
+`GET /{id}?before={id}` compares two pictures: with a line that moves between
+them when they have the same shape, or next to each other when they are equally
+wide and one is taller. Any other second file, and one the visitor may not open,
+is left out without a word, and the page shows the first picture alone.
 
 ## Stored image derivative contract
 
@@ -211,9 +239,29 @@ the video type that shares their `.ts` ending get their type corrected instead.
 Derivative GET/HEAD and range responses read only committed stored bytes; they
 never render on demand. They first repeat the original route's current identity,
 visibility, and ownership check, use the same indistinguishable unavailable
-response, and are always `no-store`, including protected/private content.
-Changing public content to private revokes route access immediately. Deleting an
-original cascades job/artifact metadata and removes its derivative namespace.
+response, and are `no-store` with one exception. A signed-in browser that asks
+for a stored copy or its original with `?v=` and the current `version` may keep
+the answer for a year (`private, max-age=31536000, immutable`). The version
+changes when the stored copies are made again, and with it the address. Any other
+`v`, a request that isn't signed in, one with a token, an error, and a redirect
+are `no-store`.
+
+An answer that a browser may keep, `/api/library` included, also carries
+`Vary: Cookie`. Once the browser's cookies have changed it asks again, and gets a
+`304` if the person now signed in may see the file. The next person to use the
+browser is refused, whether the last one signed out or their session ran out. A
+tab in Chromium can still show what it has in memory for up to a minute.
+
+The answer to signing out also carries `Clear-Site-Data: "cache"`, which has
+Chromium and Firefox delete what they kept. WebKit ignores that header. It also
+goes with any other answer that ends the browser's own session, with a sign-in
+that replaces someone else's session, and with the `401` that tells a browser its
+session was revoked.
+
+Changing public content to private revokes route access immediately, though a
+browser that already keeps a picture can still show it until its cookies change.
+Deleting an original cascades job/artifact metadata and removes its derivative
+namespace.
 Malformed, unsupported, oversized, bomb-like, timed-out, or over-cap inputs
 leave the original available and move only the derivative job through retry or
 terminal-failure state. Operators may safely requeue a terminal job through the

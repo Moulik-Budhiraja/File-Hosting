@@ -108,10 +108,9 @@ export async function GET(request: Request): Promise<Response> {
         : undefined,
     });
     return json({
-      items: result.files.map((file) => ({
-        ...service.toMetadata(file),
-        stored_image: result.storedImages.get(file.id) ?? null,
-      })),
+      items: result.files.map((file) =>
+        service.toMetadata(file, result.media.get(file.id)),
+      ),
       next_cursor: result.nextCursor,
     });
   } catch (error) {

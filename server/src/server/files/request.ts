@@ -4,6 +4,7 @@ import type { ReadableStream as NodeReadableStream } from "node:stream/web";
 import {
   assertCsrf,
   authenticate,
+  KEPT_FOR_THIS_SESSION,
   requirePrincipal,
   type Principal,
 } from "../auth/http";
@@ -11,6 +12,7 @@ import { getFileService } from "./singleton";
 import type { FileService } from "./service";
 import type { AccessScope, StoredFile } from "./types";
 import { notFound } from "./http";
+import { derivativeVersion } from "./image-derivative-contract";
 
 export function accessFor(principal: Principal | null): AccessScope {
   return principal
@@ -81,6 +83,30 @@ export async function getViewableFile(
   const principal = await authenticate(request, service);
   if (!file || !canRead(file, principal)) throw notFound();
   return { service, file };
+}
+
+/**
+ * A signed-in browser may keep a picture it asked for by the version it has
+ * now, since another version has another address. Everything else is asked for
+ * every time, so that access is checked every time.
+ */
+export async function pictureCaching(
+  request: Request,
+  service: FileService,
+  storageKey: string | undefined,
+): Promise<Record<string, string>> {
+  const version = new URL(request.url).searchParams.get("v");
+  if (
+    version &&
+    storageKey &&
+    version === derivativeVersion(storageKey) &&
+    (await authenticate(request, service))?.source === "session"
+  )
+    return {
+      "cache-control": "private, max-age=31536000, immutable",
+      ...KEPT_FOR_THIS_SESSION,
+    };
+  return { "cache-control": "no-store" };
 }
 
 export function requestBody(request: Request): AsyncIterable<Uint8Array> {

@@ -1,8 +1,10 @@
 import {
   assertCsrf,
+  FORGET_KEPT_ANSWERS,
   jsonObject,
   publicUser,
   sessionCookieHeader,
+  sessionCookieValue,
   trustedClientAddress,
 } from "@/server/auth/http";
 import { errorResponse, json } from "@/server/files/http";
@@ -35,8 +37,12 @@ export async function POST(request: Request): Promise<Response> {
       body.password,
       trustedClientAddress(request, service.config),
     );
-    const session = await service.auth.createSession(authentication);
     const { user } = authentication;
+    // Looked up first, since a new session takes away those that have ended.
+    const token = sessionCookieValue(request, service.config.publicUrl);
+    const previous = token ? await service.auth.sessionHolder(token) : null;
+    const replacesSomeone = previous !== null && previous.userId !== user.id;
+    const session = await service.auth.createSession(authentication);
     const cookie = sessionCookieHeader(
       service.config.publicUrl,
       session.token,
@@ -44,7 +50,12 @@ export async function POST(request: Request): Promise<Response> {
     );
     return json(
       { user: publicUser(user), expires_at: session.expiresAt },
-      { headers: { "set-cookie": cookie } },
+      {
+        headers: {
+          "set-cookie": cookie,
+          ...(replacesSomeone && FORGET_KEPT_ANSWERS),
+        },
+      },
     );
   } catch (error) {
     return errorResponse(error);
