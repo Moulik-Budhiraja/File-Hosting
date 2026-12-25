@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, test, vi } from "vitest";
 
+import { doubtSession, settleSession } from "@/lib/api";
 import { parseLibraryQuery } from "@/lib/library-query";
-import { LibraryStore } from "@/lib/library-store";
+import { changesAreUnsaved, LibraryStore } from "@/lib/library-store";
 import { ResponseCache } from "@/lib/response-cache";
 import type { FileMetadata } from "@/lib/types";
 import { ada, FakeServer, makeFile, problem, sam } from "@/testing/fake-server";
@@ -129,43 +130,52 @@ describe("access", () => {
     },
   );
 
-  test("closing the page is questioned while changes have not been sent", async () => {
+  test("closing the page is questioned until the server has confirmed every change", async () => {
     const files = Array.from({ length: 7 }, (_, index) =>
       makeFile(`${index}.zip`),
     );
     const { server, store } = await start(files);
-    const slow = files.map((file) => server.hold("PATCH", path(file)));
     const leave = () => {
       const event = new Event("beforeunload", { cancelable: true });
       window.dispatchEvent(event);
+      expect(changesAreUnsaved()).toBe(event.defaultPrevented);
       return event.defaultPrevented;
     };
+    const slow = files.map((file) => server.hold("PATCH", path(file)));
+    expect(leave()).toBe(false);
     const work = setAccess(store, files, "private");
+    expect(leave()).toBe(true);
     await vi.waitFor(() => expect(server.sent("PATCH")).toHaveLength(6));
-    expect(leave()).toBe(true);
-    slow[0]!.release();
-    // All of them are on their way now.
+    for (const each of slow.slice(0, 6)) each.release();
     await vi.waitFor(() => expect(server.sent("PATCH")).toHaveLength(7));
-    expect(leave()).toBe(false);
-    // One more for a file that is still waiting for its first answer.
-    const more = changeTag(store, [store.find(files[6]!.id)!], "add", "a");
     expect(leave()).toBe(true);
-    for (const each of slow) each.release();
+    slow[6]!.release();
     expect(await work).toBeNull();
-    expect(await more).toBeNull();
     expect(leave()).toBe(false);
+
+    // Nothing is sent while it is unclear who is signed in.
+    doubtSession(() => new Promise(() => undefined));
+    const held = setAccess(store, [store.find(files[0]!.id)!], "public");
+    await new Promise((done) => setTimeout(done, 5));
+    expect(server.sent("PATCH")).toHaveLength(7);
+    expect(leave()).toBe(true);
+    settleSession({ replaced: false });
+    expect(await held).toBeNull();
+    expect(leave()).toBe(false);
+
+    // A refusal is an answer too.
+    server.answer("DELETE", path(files[1]!), () => problem(409, "Locked"));
+    const refused = deleteFiles(store, [files[1]!]);
+    expect(leave()).toBe(true);
+    expect(await refused).toBe("Locked.");
+    expect(leave()).toBe(false);
+
     // Nobody is asked to stay for what can't be sent any more.
-    const last = files.map((file) => server.hold("PATCH", path(file)));
-    void setAccess(
-      store,
-      files.map((file) => store.find(file.id)!),
-      "public",
-    );
-    await vi.waitFor(() => expect(server.sent("PATCH")).toHaveLength(14));
+    server.hold("PATCH", path(files[2]!));
+    void setAccess(store, [store.find(files[2]!.id)!], "public");
     expect(leave()).toBe(true);
     store.dispose();
     expect(leave()).toBe(false);
-    for (const each of last) each.release();
   });
 
   test("nothing is looked at again once the page has gone to someone else", async () => {

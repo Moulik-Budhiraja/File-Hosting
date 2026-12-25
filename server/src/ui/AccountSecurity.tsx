@@ -4,6 +4,7 @@ import { useEffect, useId, useRef, useState } from "react";
 
 import { apiFetch, isApiError } from "@/lib/api";
 import { useAuth } from "@/lib/auth-context";
+import { changesAreUnsaved } from "@/lib/library-store";
 import { publishSessionChange } from "@/lib/session-signal";
 import { MAX_PASSWORD_UTF8_BYTES, checkPassword } from "@/lib/password-policy";
 import { uploadsAreRunning } from "@/lib/uploads";
@@ -39,7 +40,7 @@ export function AccountSecurity() {
   const [state, setState] = useState<FormState>({ kind: "idle" });
   const [signOutFailed, setSignOutFailed] = useState(false);
   const [signingOut, setSigningOut] = useState(false);
-  const [losesUploads, setLosesUploads] = useState(false);
+  const [losing, setLosing] = useState<"uploads" | "changes" | null>(null);
   const currentId = useId();
   const newId = useId();
   const confirmId = useId();
@@ -161,7 +162,8 @@ export function AccountSecurity() {
           className="button"
           disabled={signingOut}
           onClick={() => {
-            if (uploadsAreRunning()) setLosesUploads(true);
+            if (uploadsAreRunning()) setLosing("uploads");
+            else if (changesAreUnsaved()) setLosing("changes");
             else void handleSignOut();
           }}
         >
@@ -303,16 +305,20 @@ export function AccountSecurity() {
         </form>
       </section>
 
-      {losesUploads ? (
+      {losing ? (
         <Dialog
-          title="Files are still uploading"
-          onClose={() => setLosesUploads(false)}
+          title={
+            losing === "uploads"
+              ? "Files are still uploading"
+              : "Changes are still being saved"
+          }
+          onClose={() => setLosing(null)}
           footer={
             <>
               <button
                 type="button"
                 className="button"
-                onClick={() => setLosesUploads(false)}
+                onClick={() => setLosing(null)}
               >
                 Stay signed in
               </button>
@@ -320,11 +326,11 @@ export function AccountSecurity() {
                 type="button"
                 className="button button-danger"
                 onClick={() => {
-                  setLosesUploads(false);
+                  setLosing(null);
                   void handleSignOut();
                 }}
               >
-                Stop and sign out
+                {losing === "uploads" ? "Stop and sign out" : "Sign out anyway"}
               </button>
             </>
           }

@@ -373,13 +373,11 @@ const SIZED_IMAGE_TYPES = new Set([
   "image/webp",
 ]);
 
-/** A stored copy holds only the first frame, so these keep the original. */
-async function mayBeAnimated(
+/** Whether a PNG moves. Its type doesn't say so. */
+export async function isAnimatedPng(
   service: FileService,
   file: StoredFile,
 ): Promise<boolean> {
-  if (["image/gif", "image/webp", "image/apng"].includes(file.mimeType))
-    return true;
   if (file.mimeType !== "image/png") return false;
   const handle = await open(service.storagePath(file), "r").catch(() => null);
   if (!handle) return false;
@@ -393,6 +391,17 @@ async function mayBeAnimated(
   } finally {
     await handle.close();
   }
+}
+
+/** A stored copy holds only the first frame, so these keep the original. */
+async function mayBeAnimated(
+  service: FileService,
+  file: StoredFile,
+): Promise<boolean> {
+  return (
+    ["image/gif", "image/webp", "image/apng"].includes(file.mimeType) ||
+    isAnimatedPng(service, file)
+  );
 }
 
 async function storedCopies(service: FileService, file: StoredFile) {

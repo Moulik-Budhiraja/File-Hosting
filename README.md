@@ -198,7 +198,8 @@ a deterministic bounded quality ladder followed by bounded dimension reduction.
 No profile upscales. The inputs are raster images, videos, and PDFs; SVG and
 HTML never enter the pipeline. Processing uses the first animation frame,
 applies orientation, converts to sRGB, and strips EXIF, GPS, XMP, comments, ICC,
-and other metadata.
+and other metadata. A request for the standard copy of an animated PNG is sent
+on to the original.
 
 A video or PDF is encoded from a still extracted in the link preview's sandbox:
 a whole video frame from up to a second in, fitted within 1600x1600, or the

@@ -5,6 +5,7 @@ import {
   DERIVATIVE_PROFILE_NAMES,
   type DerivativeProfileName,
 } from "@/server/files/image-derivative-contract";
+import { isAnimatedPng } from "@/server/files/preview";
 import { parseRangeHeader } from "@/server/files/range";
 import { getViewableFile } from "@/server/files/request";
 
@@ -31,6 +32,12 @@ async function respond(
     if (!isProfile(profile)) throw notFound();
     const derivative = await service.getDerivative(file.id, profile);
     if (!derivative) throw notFound();
+    // The stored copy only has the first frame of a picture that moves.
+    if (profile === "standard" && (await isAnimatedPng(service, file)))
+      return new Response(null, {
+        status: 302,
+        headers: { location: `/raw/${file.id}`, "cache-control": "no-store" },
+      });
     const bytes = await service.readDerivativeObject(derivative).catch(() => {
       throw notFound();
     });

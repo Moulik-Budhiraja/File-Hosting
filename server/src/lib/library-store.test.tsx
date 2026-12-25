@@ -419,6 +419,23 @@ describe("changes made here", () => {
     expect(store.find(file.id)?.tags).toEqual(["three"]);
   });
 
+  test("a list that must be fresh is asked for again after an older request", async () => {
+    server.files = [];
+    await load();
+    const old = server.hold("GET", "/api/files");
+    void load({}, 0);
+    await vi.waitFor(() => expect(old.asked()).toBe(true));
+    const asked = lists();
+    // Stored after the server looked, and nobody else will say so.
+    void load({}, 0);
+    void load({}, 0);
+    expect(lists()).toBe(asked);
+    old.release();
+    server.files = [makeFile("a.zip")];
+    await vi.waitFor(() => expect(names()).toEqual(["a.zip"]));
+    expect(lists()).toBe(asked + 1);
+  });
+
   test("a file that was out of reach for a while comes back", async () => {
     const file = makeFile("a.zip");
     server.files = [file];

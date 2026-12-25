@@ -35,6 +35,8 @@ interface Entry {
   loadingMore: boolean;
   failed: boolean;
   request: AbortController | null;
+  /** What is on its way is too old already, so it is asked for once more. */
+  again: boolean;
   snapshot: LibraryView | null;
 }
 
@@ -85,6 +87,17 @@ function newest(known: FileMetadata, answer: FileMetadata): FileMetadata {
   return answer.updated_at < known.updated_at ? known : { ...known, ...answer };
 }
 
+const unsavedStores = new Set<LibraryStore>();
+
+/** Whether a change that is already on screen could still be lost. */
+export function changesAreUnsaved(): boolean {
+  return unsavedStores.size > 0;
+}
+
+function askToStay(event: BeforeUnloadEvent): void {
+  event.preventDefault();
+}
+
 /**
  * Every list the library has shown, kept in memory. Opening a tag or typing a
  * search answers from files already here, then the server's answer replaces it.
@@ -105,6 +118,7 @@ export class LibraryStore {
   private readonly editing = new Map<string, Editing>();
   private sending = 0;
   private readonly queue: Array<() => void> = [];
+  private readonly unsaved = new Set<object>();
   private closed = false;
 
   constructor(
@@ -138,6 +152,7 @@ export class LibraryStore {
         loadingMore: false,
         failed: false,
         request: null,
+        again: false,
         snapshot: null,
       };
       // The answer sent with the page is only current the first time.
@@ -246,7 +261,10 @@ export class LibraryStore {
     }: { maximumAgeMs?: number; through?: number } = {},
   ): Promise<void> {
     const entry = this.entry(query);
-    if (entry.request) return;
+    if (entry.request) {
+      if (maximumAgeMs === 0) entry.again = true;
+      return;
+    }
     if (entry.loadedAt > 0 && Date.now() - entry.loadedAt < maximumAgeMs)
       return;
     const request = new AbortController();
@@ -299,6 +317,10 @@ export class LibraryStore {
       this.touch(entry);
     } finally {
       if (entry.request === request) entry.request = null;
+      const { again } = entry;
+      entry.again = false;
+      if (again && !request.signal.aborted)
+        void this.load(query, { maximumAgeMs: 0 });
     }
   }
 
@@ -373,7 +395,7 @@ export class LibraryStore {
   /** Waits for a turn, so a change to many files is a few requests at a time.
    * Nothing is sent any more once the person it was made by is gone. */
   async send<T>(task: () => Promise<T>): Promise<T> {
-    window.addEventListener("beforeunload", this.askToStay);
+    const settled = this.unsettled();
     while (this.sending >= PARALLEL)
       await new Promise<void>((turn) => this.queue.push(turn));
     if (this.closed) return new Promise<never>(() => undefined);
@@ -382,23 +404,30 @@ export class LibraryStore {
       return await task();
     } finally {
       this.sending -= 1;
-      if (!this.waiting)
-        window.removeEventListener("beforeunload", this.askToStay);
       this.queue.shift()?.();
+      settled();
     }
   }
 
-  /** Whether a change that is already on screen has not been sent yet. */
-  private get waiting(): boolean {
-    return (
-      this.queue.length > 0 ||
-      [...this.editing.values()].some(({ changes }) => changes.size > 1)
-    );
+  /** Notes a change the server has not confirmed, until the function this
+   * returns is called. Leaving the page before that can lose the change. */
+  private unsettled(): () => void {
+    const change = {};
+    this.unsaved.add(change);
+    unsavedStores.add(this);
+    window.addEventListener("beforeunload", askToStay);
+    return () => {
+      this.unsaved.delete(change);
+      if (this.unsaved.size === 0) this.nothingUnsaved();
+    };
   }
 
-  private readonly askToStay = (event: BeforeUnloadEvent): void => {
-    if (this.waiting) event.preventDefault();
-  };
+  private nothingUnsaved(): void {
+    this.unsaved.clear();
+    unsavedStores.delete(this);
+    if (unsavedStores.size === 0)
+      window.removeEventListener("beforeunload", askToStay);
+  }
 
   private withChanges({ confirmed, changes }: Editing): FileMetadata {
     return [...changes].reduce((file, change) => change(file), confirmed);
@@ -420,6 +449,7 @@ export class LibraryStore {
     };
     this.editing.set(file.id, editing);
     const change: Change = (each) => apply(each);
+    const settled = this.unsettled();
     editing.changes.add(change);
     this.show(this.withChanges(editing));
     const sent = editing.sending.then(() =>
@@ -433,6 +463,7 @@ export class LibraryStore {
     try {
       return await sent;
     } finally {
+      settled();
       editing.changes.delete(change);
       // The file can have gone in the meantime.
       if (this.editing.get(file.id) === editing) {
@@ -532,7 +563,7 @@ export class LibraryStore {
   /** Stops what is on its way. The next person has a store of their own. */
   dispose(): void {
     this.closed = true;
-    window.removeEventListener("beforeunload", this.askToStay);
+    this.nothingUnsaved();
     for (const next of this.queue.splice(0)) next();
     for (const entry of this.entries.values()) entry.request?.abort();
     this.summaryRequest?.abort();

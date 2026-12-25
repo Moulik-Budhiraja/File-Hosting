@@ -355,6 +355,31 @@ describe("while uploading", () => {
     expect(FakeUpload.open).toHaveLength(0);
   });
 
+  test("signing out asks first while changes are being saved", async () => {
+    const file = makeFile("a.txt");
+    const server = new FakeServer([file]);
+    const { leaveTo } = await openConsole(server, `/files?sel=${file.id}`);
+    const slow = server.hold("PATCH", `/api/files/${file.id}`);
+    fireEvent.click(screen.getByRole("radio", { name: "Private" }));
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    await settle();
+    fireEvent.click(screen.getByRole("link", { name: /^ada/u }));
+    await settle();
+    fireEvent.click(screen.getByRole("button", { name: "Sign out" }));
+    const dialog = within(
+      screen.getByRole("dialog", { name: "Changes are still being saved" }),
+    );
+    fireEvent.click(dialog.getByRole("button", { name: "Stay signed in" }));
+    await settle();
+    expect(server.sent("POST", "/api/auth/logout")).toHaveLength(0);
+    slow.release();
+    await settle();
+    fireEvent.click(screen.getByRole("button", { name: "Sign out" }));
+    await settle();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(leaveTo).toHaveBeenCalledOnce();
+  });
+
   test("an ended session goes to sign-in and never mentions a token", async () => {
     const { leaveTo } = await begin("a.txt");
     FakeUpload.all[0]!.answer(401, {

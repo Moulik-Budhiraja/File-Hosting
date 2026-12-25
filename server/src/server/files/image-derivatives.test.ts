@@ -15,6 +15,7 @@ import {
 import os from "node:os";
 import path from "node:path";
 import { after, afterEach, before, beforeEach, describe, it } from "node:test";
+import { crc32 } from "node:zlib";
 
 import type { Client } from "@libsql/client";
 import ffmpegPath from "ffmpeg-static";
@@ -1133,12 +1134,12 @@ describe("stored stills for videos and PDFs", { concurrency: false }, () => {
     );
   };
 
-  const request = (id: string, authorized = false) =>
+  const request = (id: string, authorized = false, profile = "thumbnail") =>
     getDerivativeRoute(
-      new Request(`https://files.example.test/raw/${id}/thumbnail`, {
+      new Request(`https://files.example.test/raw/${id}/${profile}`, {
         headers: authorized ? { authorization: `Bearer ${token}` } : {},
       }),
-      { params: Promise.resolve({ id, profile: "thumbnail" }) },
+      { params: Promise.resolve({ id, profile }) },
     );
 
   const averageColor = async (source: Buffer) => {
@@ -1284,6 +1285,35 @@ describe("stored stills for videos and PDFs", { concurrency: false }, () => {
       assert.ok(await service.getDerivative(file.id, "standard"));
       assert.deepEqual(await service.imageDimensions(file), shown);
     }
+  });
+
+  it("sends the large view of a moving PNG to the original", async () => {
+    const still = await sharp({
+      create: { width: 40, height: 30, channels: 3, background: "red" },
+    })
+      .png()
+      .toBuffer();
+    // An animation is announced right after the header.
+    const chunk = Buffer.concat([Buffer.from("acTL"), Buffer.alloc(8)]);
+    const [length, checksum] = [Buffer.alloc(4), Buffer.alloc(4)];
+    length.writeUInt32BE(8);
+    checksum.writeUInt32BE(crc32(chunk));
+    const moving = Buffer.concat([
+      still.subarray(0, 33),
+      ...[length, chunk, checksum],
+      still.subarray(33),
+    ]);
+    const flat = await upload(still, "still.png", "image/png", "private");
+    const moves = await upload(moving, "moves.png", "image/png", "private");
+    assert.equal(await processNextDerivativeJob(service, "stills"), true);
+    assert.equal(await processNextDerivativeJob(service, "stills"), true);
+
+    assert.equal((await request(flat.id, true, "standard")).status, 200);
+    const sent = await request(moves.id, true, "standard");
+    assert.equal(sent.status, 302);
+    assert.equal(sent.headers.get("location"), `/raw/${moves.id}`);
+    assert.equal((await request(moves.id, true)).status, 200);
+    assert.equal((await request(moves.id, false, "standard")).status, 404);
   });
 
   it("keeps a video's own shape and looks past a blank opening", async () => {
