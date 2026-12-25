@@ -76,7 +76,7 @@ export function prepareBrowser(): {
   };
   window.addEventListener("click", follow);
   onTestFinished(() => window.removeEventListener("click", follow));
-  window.scrollTo = () => undefined;
+  window.scrollTo = window.scrollBy = () => undefined;
   Element.prototype.scrollTo = () => undefined;
   Element.prototype.scrollIntoView = () => undefined;
   HTMLMediaElement.prototype.play = async () => undefined;
@@ -128,6 +128,8 @@ export async function pageData(
     now: Date.now(),
     timeZone: "UTC",
     layout: "grid",
+    width: 1392,
+    origin: "https://files.test",
     ...extra,
   };
 }
@@ -179,6 +181,11 @@ export function shownFiles({ behind = false } = {}): string[] {
 }
 
 /** Names of the files with a check mark. */
+/** What the passing message at the bottom says. */
+export function toast(): string {
+  return document.querySelector(".toast")?.textContent ?? "";
+}
+
 export function pickedFiles(): string[] {
   return screen
     .queryAllByRole("checkbox", { name: /^Select /, checked: true })

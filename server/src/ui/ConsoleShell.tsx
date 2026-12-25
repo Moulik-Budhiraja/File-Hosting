@@ -1,16 +1,11 @@
 "use client";
 
-import { createContext, useContext, useEffect, useRef } from "react";
-
 import { useAuth } from "@/lib/auth-context";
-import { makeEarlyClick } from "@/lib/early-click";
-import { navigate } from "@/lib/location";
-
-import { Icon } from "./icons";
+import { currentHref, navigate } from "@/lib/location";
 
 export type SettingsSection = "account" | "keys" | "users" | "system";
 
-const SETTINGS: Array<{
+export const SETTINGS: Array<{
   key: SettingsSection;
   label: string;
   adminOnly?: boolean;
@@ -20,9 +15,6 @@ const SETTINGS: Array<{
   { key: "users", label: "People", adminOnly: true },
   { key: "system", label: "Storage", adminOnly: true },
 ];
-
-/** Opens the sidebar on a phone, where it is a drawer. */
-export const SideContext = createContext<() => void>(() => undefined);
 
 interface NavLinkProps extends React.AnchorHTMLAttributes<HTMLAnchorElement> {
   href: string;
@@ -46,12 +38,15 @@ export function NavLink({ href, onClick, ...props }: NavLinkProps) {
         )
           return;
         event.preventDefault();
-        navigate(href);
+        // A link to the page that is already here leads to its top.
+        if (href === currentHref()) window.scrollTo(0, 0);
+        else navigate(href);
       }}
     />
   );
 }
 
+/** What a settings page can do. Its name is in the list beside it. */
 export function PageHead({
   title,
   children,
@@ -59,108 +54,42 @@ export function PageHead({
   title: string;
   children?: React.ReactNode;
 }) {
-  const openSide = useContext(SideContext);
-  // Every page has a head, and its buttons work once this runs.
-  useEffect(makeEarlyClick, []);
   return (
     <header className="page-head">
-      <button
-        type="button"
-        className="icon-button phone-only"
-        aria-label="Menu"
-        onClick={openSide}
-      >
-        <Icon name="menu" />
-      </button>
-      <h1 title={title}>{title}</h1>
+      <h1 className="visually-hidden">{title}</h1>
       {children}
     </header>
   );
 }
 
-export function Side({
-  label,
-  open,
-  onClose,
-  children,
-  foot,
-}: {
-  label: string;
-  open: boolean;
-  onClose: () => void;
-  children: React.ReactNode;
-  foot?: React.ReactNode;
-}) {
-  const drawer = useRef<HTMLElement>(null);
-  const close = useRef(onClose);
-  close.current = onClose;
-  useEffect(() => {
-    if (!open) return;
-    drawer.current?.focus({ preventScroll: true });
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") close.current();
-    };
-    // On a wider screen the sidebar is always there and nothing is covered.
-    const onResize = () => {
-      if (window.innerWidth > 768) close.current();
-    };
-    document.addEventListener("keydown", onKeyDown);
-    window.addEventListener("resize", onResize);
-    return () => {
-      document.removeEventListener("keydown", onKeyDown);
-      window.removeEventListener("resize", onResize);
-    };
-  }, [open]);
-  return (
-    <>
-      <nav
-        ref={drawer}
-        className="side"
-        aria-label={label}
-        data-open={open}
-        tabIndex={open ? -1 : undefined}
-      >
-        <div className="side-scroll">{children}</div>
-        {foot ? <div className="side-foot">{foot}</div> : null}
-      </nav>
-      {open ? <div className="side-scrim" onClick={onClose} /> : null}
-    </>
-  );
-}
-
-export function SettingsSide({
+export function SettingsFrame({
   active,
-  filesHref,
-  open,
-  onClose,
+  children,
 }: {
   active: SettingsSection;
-  filesHref: string;
-  open: boolean;
-  onClose: () => void;
+  children: React.ReactNode;
 }) {
   const { isAdmin } = useAuth();
   return (
-    <Side label="Settings" open={open} onClose={onClose}>
-      <NavLink className="side-back" href={filesHref} onClick={onClose}>
-        <Icon name="back" />
-        Files
-      </NavLink>
-      <ul className="side-list">
-        {SETTINGS.filter((item) => !item.adminOnly || isAdmin).map((item) => (
-          <li key={item.key}>
-            <NavLink
-              className="side-item"
-              href={`/${item.key}`}
-              aria-current={item.key === active ? "page" : undefined}
-              onClick={onClose}
-            >
-              {item.label}
-            </NavLink>
-          </li>
-        ))}
-      </ul>
-    </Side>
+    <div className="settings">
+      <nav className="settings-nav" aria-label="Settings">
+        <ul>
+          {SETTINGS.filter((item) => !item.adminOnly || isAdmin).map((item) => (
+            <li key={item.key}>
+              <NavLink
+                className="settings-tab steady"
+                data-text={item.label}
+                href={`/${item.key}`}
+                aria-current={item.key === active ? "page" : undefined}
+              >
+                {item.label}
+              </NavLink>
+            </li>
+          ))}
+        </ul>
+      </nav>
+      <main className="settings-body">{children}</main>
+    </div>
   );
 }
 

@@ -1,9 +1,11 @@
 import { expect, test, type Page } from "@playwright/test";
 
 import {
+  details,
   fileItem,
   fileLink,
   fileRecord,
+  mainLink,
   seedLibrary,
   signInContext,
   viewer,
@@ -53,7 +55,7 @@ test("access and tags change for every selected file and nothing else", async ({
   await pick(page, "pick-a.txt");
   await pick(page, "pick-b.txt");
   await pick(page, "pick-c.txt");
-  await expect(bar(page).getByRole("status")).toHaveText("3 selected");
+  await expect(bar(page).getByRole("status")).toHaveText("3 files selected");
 
   await bar(page).getByRole("button", { name: "Access" }).click();
   await expect(
@@ -82,18 +84,19 @@ test("access and tags change for every selected file and nothing else", async ({
   await page.keyboard.press("Escape");
   await expect(tags).toHaveCount(0);
 
-  // The sidebar knows the tag already, and it filters to those files.
-  const link = page
-    .getByRole("navigation", { name: "Files" })
-    .getByRole("link", { name: /^Site Visit/ });
-  await expect(link).toHaveText(/3$/u);
-  await link.click();
+  // The tags know it already, and it leads to those files.
+  await bar(page).getByRole("button", { name: "Clear selection" }).click();
+  await mainLink(page, "Tags").click();
+  await page.getByRole("link", { name: "Site Visit, 3 files" }).click();
   await expect(page.getByRole("checkbox")).toHaveCount(3);
   await expect(bar(page)).toHaveCount(0);
 
   // Taking the tag off one file takes it out of this view.
   await fileLink(page, "pick-b.txt").click();
-  await viewer(page, "pick-b.txt")
+  await expect(viewer(page, "pick-b.txt")).toBeVisible();
+  await (
+    await details(page)
+  )
     .getByRole("button", { name: "Remove tag Site Visit" })
     .click();
   await expect
@@ -143,19 +146,21 @@ test("the keyboard and modifier keys select, and Escape lets go", async ({
   await page.keyboard.press("x");
   await page.keyboard.press("ArrowRight");
   await page.keyboard.press("Space");
-  await expect(status).toHaveText("2 selected");
+  await expect(status).toHaveText("2 files selected");
   await page.keyboard.press("Escape");
   await expect(bar(page)).toHaveCount(0);
 
   await fileLink(page, "key-5.txt").click({ modifiers: ["ControlOrMeta"] });
   await fileLink(page, "key-3.txt").click({ modifiers: ["Shift"] });
-  await expect(status).toHaveText("3 selected");
+  await expect(status).toHaveText("3 files selected");
   // While files are picked, a click picks instead of opening.
   await fileLink(page, "key-4.txt").click();
-  await expect(status).toHaveText("2 selected");
+  await expect(status).toHaveText("2 files selected");
   await expect(page.getByRole("dialog")).toHaveCount(0);
 
-  await bar(page).getByRole("button", { name: "Copy links" }).click();
+  await bar(page)
+    .getByRole("button", { name: "Copy links", exact: true })
+    .click();
   await expect(page.getByText("2 links copied")).toBeVisible();
   const links = await page.evaluate(() => navigator.clipboard.readText());
   expect(links.split("\n").sort()).toEqual(
@@ -163,7 +168,7 @@ test("the keyboard and modifier keys select, and Escape lets go", async ({
   );
 
   await page.keyboard.press("ControlOrMeta+a");
-  await expect(status).toHaveText("5 selected");
+  await expect(status).toHaveText("5 files selected");
   await bar(page).getByRole("button", { name: "Clear selection" }).click();
   await expect(bar(page)).toHaveCount(0);
 });
@@ -191,9 +196,11 @@ test("files that refuse a change are counted and shown as they really are", asyn
   await bar(page).getByRole("button", { name: "Access" }).click();
   await page.getByRole("menuitemradio", { name: "Anyone signed in" }).click();
   await expect(page.getByText(/1 of 3 files weren't changed/u)).toBeVisible();
-  await expect(fileLink(page, "mixed-a.txt")).toContainText("Anyone signed in");
-  await expect(fileLink(page, "mixed-b.txt")).not.toContainText(
-    "Anyone signed in",
+  await expect(fileLink(page, "mixed-a.txt")).toHaveAccessibleName(
+    /Anyone signed in/u,
+  );
+  await expect(fileLink(page, "mixed-b.txt")).not.toHaveAccessibleName(
+    /Anyone signed in/u,
   );
   expect((await fileRecord(baseURL!, ids["mixed-b.txt"]!))?.visibility).toBe(
     "public",

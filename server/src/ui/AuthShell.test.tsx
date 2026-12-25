@@ -2,7 +2,7 @@ import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, test, vi } from "vitest";
 
 import { AuthProvider, useAuth } from "@/lib/auth-context";
-import { AdminGate, SettingsSide } from "./ConsoleShell";
+import { AdminGate, SettingsFrame } from "./ConsoleShell";
 
 afterEach(() => {
   cleanup();
@@ -79,12 +79,7 @@ test("members are never offered the admin pages; admins are", async () => {
     );
     render(
       <AuthProvider onUnauthenticated={vi.fn()}>
-        <SettingsSide
-          active="account"
-          filesHref="/files?tag=bcu"
-          open={false}
-          onClose={vi.fn()}
-        />
+        <SettingsFrame active="account">{null}</SettingsFrame>
       </AuthProvider>,
     );
     await screen.findByRole("navigation", { name: "Settings" });
@@ -94,13 +89,8 @@ test("members are never offered the admin pages; admins are", async () => {
     cleanup();
     return links;
   };
-  expect(await offered("member")).toEqual([
-    "/files?tag=bcu",
-    "/account",
-    "/keys",
-  ]);
+  expect(await offered("member")).toEqual(["/account", "/keys"]);
   expect(await offered("admin")).toEqual([
-    "/files?tag=bcu",
     "/account",
     "/keys",
     "/users",

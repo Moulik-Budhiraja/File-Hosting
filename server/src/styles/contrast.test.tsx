@@ -80,69 +80,62 @@ const missing = themes(readFileSync("src/server/files/unavailable.ts", "utf8"));
 describe.each(["light", "dark"] as const)("%s theme contrast", (theme) => {
   const colors = app[theme];
 
+  const surfaces = [
+    "--ground",
+    "--raised",
+    "--sheet",
+    "--field",
+    "--fill",
+    "--selected",
+    "--raised-fill",
+    "--sheet-fill",
+    "--thumb",
+    "--picked",
+  ];
+
   test.each([
-    [
-      "--ink",
-      ["--ground", "--side", "--fill", "--selected", "--raised", "--picked"],
-    ],
-    ["--ink-2", ["--ground", "--side", "--fill", "--raised", "--raised-fill"]],
-    ["--link", ["--ground", "--side", "--raised"]],
+    ["--ink", surfaces],
+    // The thumb of a switch only ever holds the darker text.
+    ["--ink-2", surfaces.filter((each) => each !== "--thumb")],
+    ["--link", ["--ground", "--raised", "--sheet"]],
+    ["--on-ink", ["--ink", "--ink-hover"]],
     ["--warning-ink", ["--warning-ground"]],
-    ["--bar-danger", ["--bar", "--bar-fill"]],
-  ])("%s text is readable on every surface it sits on", (ink, grounds) => {
+    ["--danger-ink", ["--ground", "--raised", "--sheet", "--field"]],
+    ["--bar-danger", ["--bar", "--bar-hover"]],
+  ])("%s text is readable on every surface it is on", (ink, grounds) => {
     for (const ground of grounds)
       expect(
-        contrast(colors[ink]!, colors[ground]!),
+        contrast(solid(colors[ink]!, colors), solid(colors[ground]!, colors)),
         `${ink} on ${ground}`,
       ).toBeGreaterThanOrEqual(4.5);
   });
 
-  // The hover of the blue button is the share page's too.
-  test.each([
-    "--accent",
-    "--accent-hover",
-    "--danger",
-    "--danger-hover",
-    "--bar",
-    "--bar-fill",
-  ])("white text is readable on %s", (fill) => {
-    expect(contrast("#ffffff", colors[fill]!)).toBeGreaterThanOrEqual(4.5);
+  test.each(["--danger", "--danger-hover", "--bar", "--bar-hover"])(
+    "white text is readable on %s",
+    (fill) => {
+      expect(contrast("#ffffff", colors[fill]!)).toBeGreaterThanOrEqual(4.5);
+    },
+  );
+
+  test("the grey text of a chosen row is still readable", () => {
+    const selector = ".row[data-picked] :is(.row-tag, .row-size, .row-time)";
+    expect(
+      contrast(textColor(library, selector, colors), colors["--picked"]!),
+    ).toBeGreaterThanOrEqual(4.5);
   });
 
-  test("the grey text on a filled ground is still readable", () => {
-    for (const [css, selector, ground] of [
-      [globals, '.side-item[aria-current="page"] .side-count', "--selected"],
-      [
-        library,
-        ".row[data-picked] :is(.row-tag, .row-size, .row-time)",
-        "--picked",
-      ],
-    ] as const)
-      expect(
-        contrast(textColor(css, selector, colors), colors[ground]!),
-        selector,
-      ).toBeGreaterThanOrEqual(4.5);
-  });
-
-  test("red text is readable on every surface it sits on", () => {
-    // Dark mode uses a lighter red for text than for buttons.
-    const rules = [
-      ...globals.matchAll(/\.field-error \{[^}]*color: ([^;]+);/gu),
-    ];
-    expect(rules).toHaveLength(2);
-    const red = solid(rules[theme === "light" ? 0 : 1]![1]!, colors);
-    for (const ground of ["--ground", "--side", "--raised", "--fill"])
-      expect(contrast(red, colors[ground]!), ground).toBeGreaterThanOrEqual(
-        4.5,
-      );
-  });
-
-  test("control outlines stand out from what is around them", () => {
-    for (const ground of ["--ground", "--side", "--raised"])
+  test("outlines and check marks stand out from what is around them", () => {
+    for (const ground of ["--ground", "--raised", "--sheet", "--field"]) {
       expect(
         contrast(colors["--control-edge"]!, colors[ground]!),
         ground,
       ).toBeGreaterThanOrEqual(3);
+      expect(
+        contrast(colors["--accent"]!, colors[ground]!),
+        ground,
+      ).toBeGreaterThanOrEqual(3);
+    }
+    expect(contrast("#ffffff", colors["--accent"]!)).toBeGreaterThanOrEqual(3);
   });
 
   test("the share page uses the app's own colors", () => {

@@ -9,7 +9,8 @@ export function Segments<T extends string>({
 }: {
   labelledBy: string;
   options: ReadonlyArray<{ value: T; label: string; title?: string }>;
-  value: T;
+  /** Null when the things it is about don't agree. */
+  value: T | null;
   onChange: (value: T) => void;
 }) {
   return (
@@ -32,13 +33,13 @@ export function Segments<T extends string>({
         (buttons[next] as HTMLElement | undefined)?.focus();
       }}
     >
-      {options.map((option) => (
+      {options.map((option, at) => (
         <button
           key={option.value}
           type="button"
           role="radio"
           aria-checked={option.value === value}
-          tabIndex={option.value === value ? 0 : -1}
+          tabIndex={option.value === value || (!value && at === 0) ? 0 : -1}
           className="segment steady"
           data-text={option.label}
           title={option.title}

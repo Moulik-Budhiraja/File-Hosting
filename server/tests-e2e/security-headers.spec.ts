@@ -286,7 +286,7 @@ test("the app cannot be framed", async ({ context, page, baseURL }) => {
     // Sanity: the authenticated app itself renders for this session.
     await page.goto(targetPath);
     await expect(
-      page.getByRole("heading", { name: "All files" }),
+      page.getByRole("heading", { name: "Files", exact: true }),
     ).toBeVisible();
   }
 
@@ -307,7 +307,7 @@ test("the app cannot be framed", async ({ context, page, baseURL }) => {
         return false;
       }
     },
-    EXPECT_HSTS ? "Sign in" : "All files",
+    EXPECT_HSTS ? "Sign in" : "Files",
   );
   expect(frameRendered).toBe(false);
 });

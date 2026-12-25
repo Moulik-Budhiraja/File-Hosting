@@ -75,7 +75,7 @@ test("files are renamed, tagged and limited in the sheet before anything is sent
     .click();
   await tags.fill("survey");
   await tags.press("Enter");
-  await page.getByRole("radio", { name: "Private" }).click();
+  await page.getByRole("radio", { name: "Only you" }).click();
 
   // A file without a name can't be sent.
   const renamed = page.getByLabel("Name for IMG_0003.txt");

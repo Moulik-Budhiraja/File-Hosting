@@ -142,7 +142,8 @@ describe("a failure is seen", () => {
     const server = new FakeServer([file]);
     await openConsole(server, `/files?sel=${file.id}`);
     const slow = server.hold("PATCH", `/api/files/${file.id}`);
-    fireEvent.click(screen.getByRole("radio", { name: "Private" }));
+    fireEvent.keyDown(document.body, { key: "i" });
+    fireEvent.click(screen.getByRole("radio", { name: "Only you" }));
     await settle();
     let state: DocumentVisibilityState = "hidden";
     vi.spyOn(document, "visibilityState", "get").mockImplementation(
@@ -276,8 +277,7 @@ describe("an upload that ended without an answer", () => {
     await openConsole(server);
     upload("a.txt");
     server.files = [makeFile("a.txt")];
-    server.answer("GET", "/api/files", lost, 1);
-    server.answer("GET", "/api/tags", lost, 1);
+    server.answer("GET", "/api/library", lost, 1);
     FakeUpload.open[0]!.lose();
     await settle();
     expect(shownFiles()).toEqual([]);
@@ -307,27 +307,28 @@ describe("an upload that ended without an answer", () => {
   });
 });
 
-test("back after a few seconds, the list and the count beside it agree", async () => {
+test("back after a few seconds, one question brings the list and its count", async () => {
   vi.useFakeTimers();
   const server = new FakeServer([makeFile("a.zip")]);
-  await openConsole(server);
+  await openConsole(server, "/files?kind=other");
   await pass(3_000);
   server.files = [makeFile("new.zip"), ...server.files];
-  const asked = server.sent("GET", "/api/files").length;
+  const asked = server.requests.length;
   fireEvent.focus(window);
   fireEvent(document, new Event("visibilitychange"));
   await settle();
-  expect(screen.getByRole("link", { name: /^All files/u }).textContent).toBe(
-    "All files2",
-  );
+  expect(document.querySelector(".library-count")!.textContent).toBe("2 files");
   expect(shownFiles()).toHaveLength(2);
-  expect(server.sent("GET", "/api/files")).toHaveLength(asked + 1);
+  expect(server.requests.slice(asked).map(({ url }) => url)).toEqual([
+    "/api/library",
+  ]);
 });
 
 test("a tag that is not allowed stays in the field with the reason", async () => {
   const file = makeFile("a.zip");
   const server = new FakeServer([file]);
   await openConsole(server, `/files?sel=${file.id}`);
+  fireEvent.keyDown(document.body, { key: "i" });
   fireEvent.click(screen.getByRole("button", { name: "Add tag" }));
   await settle();
   const field = screen.getByLabelText<HTMLInputElement>("Find or add a tag");
@@ -378,7 +379,8 @@ describe("nothing stays stuck", () => {
       });
       fireEvent(at, event);
     };
-    const picture = () => fileLink("new.png").querySelector(".picture")!;
+    const picture = () =>
+      fileLink("new.png").querySelector(".picture, .tile-file, .card-text")!;
     const before = picture();
     drag("dragEnter", before);
     expect(screen.getByText("Drop to upload")).toBeTruthy();
@@ -416,8 +418,9 @@ describe("nothing stays stuck", () => {
       "GET",
       (each) => each.path === "/api/files" && each.params.get("tag") === "trip",
     );
-    const side = within(screen.getByRole("navigation", { name: "Files" }));
-    fireEvent.click(side.getByRole("link", { name: /^trip/u }));
+    fireEvent.click(screen.getByRole("link", { name: "Tags" }));
+    await settle();
+    fireEvent.click(screen.getByRole("link", { name: /^trip/u }));
     await settle();
     // The same person signs in again on another tab.
     act(() => publishSessionChange());

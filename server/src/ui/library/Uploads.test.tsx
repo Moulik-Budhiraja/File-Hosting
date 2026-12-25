@@ -15,6 +15,7 @@ import {
   prepareBrowser,
   settle,
   shownFiles,
+  toast,
 } from "@/testing/console";
 import { publishSessionChange } from "@/lib/session-signal";
 import { FakeServer, makeFile, sam } from "@/testing/fake-server";
@@ -90,7 +91,7 @@ describe("the upload sheet", () => {
     await userEvent.type(name, " 📷 été.txt ");
     addTag("trip");
     addTag("2026,", "");
-    fireEvent.click(inSheet().getByRole("radio", { name: "Private" }));
+    fireEvent.click(inSheet().getByRole("radio", { name: "Only you" }));
     start();
     expect(sheet()).toBeNull();
     expect(
@@ -244,7 +245,7 @@ describe("dropping", () => {
     await openConsole(new FakeServer([]));
     drop([{ folder: "holiday" }]);
     expect(sheet()).toBeNull();
-    expect(screen.getByRole("status").textContent).toMatch(/folder/iu);
+    expect(toast()).toMatch(/folder/iu);
     drop([{ folder: "holiday" }, file("a.txt")]);
     expect(screen.getByRole("dialog", { name: "Upload 1 file" })).toBeTruthy();
     expect(inSheet().queryByLabelText("Name for holiday")).toBeNull();
@@ -286,13 +287,13 @@ describe("while uploading", () => {
     vi.useFakeTimers();
     const { server } = await begin("a.txt", "b.txt", "c.txt");
     FakeUpload.all[0]!.store(makeFile("a.txt"));
-    const asked = server.sent("GET", "/api/files").length;
+    const asked = server.sent("GET", "/api/library").length;
     FakeUpload.all[1]!.lose();
     FakeUpload.all[2]!.answer(413);
     await pass(10_000);
     expect(title()).toBe("1 of 3 didn't upload, 1 of 3 not confirmed");
     // The list it says to check is up to date.
-    expect(server.sent("GET", "/api/files").length).toBeGreaterThan(asked);
+    expect(server.sent("GET", "/api/library").length).toBeGreaterThan(asked);
     const [lost, large] = tray().getAllByRole("listitem");
     expect(lost!.textContent).toContain("b.txt");
     expect(lost!.textContent).toContain("Check the list before retrying");
@@ -335,7 +336,7 @@ describe("while uploading", () => {
 
   test("progress shows over the settings, and signing out asks first", async () => {
     const { server, leaveTo } = await begin("a.txt");
-    fireEvent.click(screen.getByRole("link", { name: /^ada/u }));
+    fireEvent.click(screen.getByRole("link", { name: "Settings" }));
     await settle();
     expect(title()).toBe("Uploading 1 file");
     const signOut = () =>
@@ -360,10 +361,11 @@ describe("while uploading", () => {
     const server = new FakeServer([file]);
     const { leaveTo } = await openConsole(server, `/files?sel=${file.id}`);
     const slow = server.hold("PATCH", `/api/files/${file.id}`);
-    fireEvent.click(screen.getByRole("radio", { name: "Private" }));
+    fireEvent.click(screen.getByRole("button", { name: "Details" }));
+    fireEvent.click(screen.getByRole("radio", { name: "Only you" }));
     fireEvent.click(screen.getByRole("button", { name: "Close" }));
     await settle();
-    fireEvent.click(screen.getByRole("link", { name: /^ada/u }));
+    fireEvent.click(screen.getByRole("link", { name: "Settings" }));
     await settle();
     fireEvent.click(screen.getByRole("button", { name: "Sign out" }));
     const dialog = within(

@@ -1,14 +1,22 @@
 import { apiFetch, isApiError, sessionNow } from "@/lib/api";
 import {
+  asLibrary,
+  LIBRARY_PATH,
+  readLibrary,
+  summarise,
+} from "@/lib/library-index";
+import {
   filesApiPath,
   matcher,
   tagsApiPath,
   type LibraryQuery,
 } from "@/lib/library-query";
 import type { ResponseCache } from "@/lib/response-cache";
+import { subjectOf } from "@/lib/sets";
 import type {
   FileMetadata,
   FilePage,
+  LibraryResponse,
   LibrarySummary,
   PublicUser,
 } from "@/lib/types";
@@ -57,6 +65,7 @@ const EVERYTHING = {
   kind: null,
   visibility: null,
   archive: null,
+  mine: false,
 } as const;
 
 // Enough for every tag opened in a sitting without growing forever.
@@ -98,9 +107,17 @@ function askToStay(event: BeforeUnloadEvent): void {
   event.preventDefault();
 }
 
+/** What a question about the whole library comes from, kept until it changes. */
+interface Derived<T> {
+  from: FileMetadata[];
+  value: T;
+}
+
 /**
- * Every list the library has shown, kept in memory. Opening a tag or typing a
- * search answers from files already here, then the server's answer replaces it.
+ * The library, kept in memory. Once every file is here, tags, searches and
+ * filters are all answered from them, and a refresh is one question to the
+ * server. Until then, and for a library too large to hold, it keeps every list
+ * it has shown, and the server's answer for a list replaces what it guessed.
  */
 export class LibraryStore {
   private readonly entries = new Map<string, Entry>();
@@ -120,11 +137,27 @@ export class LibraryStore {
   private readonly queue: Array<() => void> = [];
   private readonly unsaved = new Set<object>();
   private closed = false;
+  /** The list of every file is complete, so nothing else has to be asked. */
+  private whole = false;
+  private tooMany = false;
+  private wholeRequest: Promise<boolean> | null = null;
+  private wholeAgain = false;
+  private readonly abortWhole = new Set<AbortController>();
+  private readonly views = new Map<string, Derived<LibraryView>>();
+  private readonly counts = new Map<boolean, Derived<LibrarySummary>>();
+  private ids: Derived<Map<string, FileMetadata>> | null = null;
 
   constructor(
     private readonly cache: ResponseCache,
     readonly user: PublicUser,
-  ) {}
+    private readonly origin = "",
+  ) {
+    const seeded = asLibrary(cache.get(LIBRARY_PATH));
+    if (seeded) {
+      this.takeWhole(seeded, this.turn, cache.loadedAt(LIBRARY_PATH));
+      cache.delete(LIBRARY_PATH);
+    }
+  }
 
   subscribe = (listener: () => void): (() => void) => {
     this.listeners.add(listener);
@@ -199,7 +232,37 @@ export class LibraryStore {
     });
   }
 
+  /** Every file, or null while some may be missing. */
+  private everything(): FileMetadata[] | null {
+    return this.whole ? this.entry(EVERYTHING).items : null;
+  }
+
+  private derivedView(query: LibraryQuery, all: FileMetadata[]): LibraryView {
+    const key = filesApiPath(query);
+    const known = this.views.get(key);
+    this.views.delete(key);
+    const view =
+      known?.from === all
+        ? known
+        : {
+            from: all,
+            value: {
+              items: all.filter(matcher(query, this.user.id, subjectOf)),
+              settled: true,
+              more: false,
+              loadingMore: false,
+              failed: false,
+            },
+          };
+    this.views.set(key, view);
+    if (this.views.size > MAX_ENTRIES)
+      this.views.delete(this.views.keys().next().value!);
+    return view.value;
+  }
+
   view(query: LibraryQuery): LibraryView {
+    const all = this.everything();
+    if (all) return this.derivedView(query, all);
     const entry = this.entry(query);
     if (entry.snapshot) return entry.snapshot;
     const settled = entry.loadedAt > 0;
@@ -248,12 +311,103 @@ export class LibraryStore {
     );
   }
 
+  /** Takes in an answer about every file. Changes made since it was asked for
+   * go on top. */
+  private takeWhole(answer: LibraryResponse, turn: number, at: number): void {
+    if (!answer.complete) {
+      this.tooMany = true;
+      this.whole = false;
+      return;
+    }
+    const items = this.settle(
+      readLibrary(
+        answer,
+        this.origin,
+        // Not with changes the server may still refuse.
+        (id) => this.editing.get(id)?.confirmed ?? this.byId(id),
+      ),
+      EVERYTHING,
+    );
+    const listed = new Set(items.map((file) => file.id));
+    const missing = this.since(turn, EVERYTHING).filter(
+      (file) => !listed.has(file.id),
+    );
+    // What was changed or looked up earlier and is on the list no more was
+    // deleted elsewhere, or is no longer theirs to see.
+    for (const [id, { turn: changed }] of this.changed)
+      if (!listed.has(id) && changed <= turn && !this.editing.has(id))
+        this.changed.delete(id);
+    const entry = this.entry(EVERYTHING);
+    entry.items = missing.length > 0 ? inOrder([...items, ...missing]) : items;
+    entry.nextCursor = null;
+    entry.bottom = undefined;
+    entry.loadedAt = at;
+    entry.failed = false;
+    this.whole = true;
+    // The other lists all come from this one now.
+    for (const [key, each] of this.entries) {
+      if (each === entry) continue;
+      each.request?.abort();
+      this.entries.delete(key);
+    }
+    this.touch();
+  }
+
+  /** Asks for every file. Resolves to whether they are all here. */
+  private loadWhole(maximumAgeMs: number): Promise<boolean> {
+    if (this.wholeRequest) {
+      if (maximumAgeMs === 0) this.wholeAgain = true;
+      return this.wholeRequest;
+    }
+    if (
+      this.whole &&
+      Date.now() - this.entry(EVERYTHING).loadedAt < maximumAgeMs
+    )
+      return Promise.resolve(true);
+    const request = new AbortController();
+    this.abortWhole.add(request);
+    const asked = sessionNow();
+    const { turn } = this;
+    const work = (async () => {
+      try {
+        const answer = asLibrary(
+          await apiFetch(LIBRARY_PATH, { signal: request.signal }),
+        );
+        if (answer) this.takeWhole(answer, turn, Date.now());
+      } catch (error) {
+        // What is here stays. The session can have been renewed since.
+        if (isApiError(error) && error.status === 401 && asked !== sessionNow())
+          this.wholeAgain = true;
+      }
+      return this.whole;
+    })().finally(() => {
+      this.abortWhole.delete(request);
+      this.wholeRequest = null;
+      const { wholeAgain } = this;
+      this.wholeAgain = false;
+      if (wholeAgain && !this.closed) void this.loadWhole(0);
+    });
+    this.wholeRequest = work;
+    return work;
+  }
+
+  /** Loads the whole library, or this list of it when that can't be had. */
+  async load(
+    query: LibraryQuery,
+    options: { maximumAgeMs?: number; through?: number } = {},
+  ): Promise<void> {
+    if (this.closed) return;
+    if (!this.tooMany && (await this.loadWhole(options.maximumAgeMs ?? 5_000)))
+      return;
+    if (!this.closed) await this.loadList(query, options);
+  }
+
   /**
    * Loads a list unless it was loaded in the last moment. A list that is
    * already open is asked for again as far as it was scrolled, or as far as
    * the given number of files and at least up to the ones already known.
    */
-  async load(
+  private async loadList(
     query: LibraryQuery,
     {
       maximumAgeMs = 5_000,
@@ -325,7 +479,7 @@ export class LibraryStore {
       const { again } = entry;
       entry.again = false;
       if (again && !request.signal.aborted)
-        void this.load(query, { maximumAgeMs: 0 });
+        void this.loadList(query, { maximumAgeMs: 0 });
     }
   }
 
@@ -356,6 +510,16 @@ export class LibraryStore {
   }
 
   summary(mine: boolean): LibrarySummary | null {
+    const all = this.everything();
+    if (all) {
+      const counted = this.counts.get(mine);
+      if (counted?.from === all) return counted.value;
+      const value = summarise(
+        mine ? all.filter((file) => file.owner_id === this.user.id) : all,
+      );
+      this.counts.set(mine, { from: all, value });
+      return value;
+    }
     const known = this.summaries.get(mine);
     if (known) return known;
     const seeded = this.cache.get<LibrarySummary>(tagsApiPath(mine));
@@ -365,6 +529,8 @@ export class LibraryStore {
 
   async loadSummary(mine: boolean): Promise<void> {
     this.counted = mine;
+    // Counted from the files themselves.
+    if (this.whole) return;
     this.summaryRequest?.abort();
     const request = new AbortController();
     this.summaryRequest = request;
@@ -380,17 +546,28 @@ export class LibraryStore {
     }
   }
 
+  private byId(id: string): FileMetadata | null {
+    const all = this.everything();
+    if (!all) return null;
+    if (this.ids?.from !== all)
+      this.ids = {
+        from: all,
+        value: new Map(all.map((file) => [file.id, file])),
+      };
+    return this.ids.value.get(id) ?? null;
+  }
+
   find(id: string): FileMetadata | null {
     if (this.removed.has(id)) return null;
+    const known = this.byId(id);
+    if (known) return known;
     for (const entry of this.newestFirst()) {
       const file = entry.items.find((candidate) => candidate.id === id);
       if (file) return file;
     }
-    return (
-      this.changed.get(id)?.file ??
-      this.cache.get<FileMetadata>(`/api/files/${id}`) ??
-      null
-    );
+    const changed = this.changed.get(id)?.file;
+    if (changed || this.whole) return changed ?? null;
+    return this.cache.get<FileMetadata>(`/api/files/${id}`) ?? null;
   }
 
   isRemoved(id: string): boolean {
@@ -586,6 +763,7 @@ export class LibraryStore {
     this.nothingUnsaved();
     for (const next of this.queue.splice(0)) next();
     for (const entry of this.entries.values()) entry.request?.abort();
+    for (const request of this.abortWhole) request.abort();
     this.summaryRequest?.abort();
   }
 }

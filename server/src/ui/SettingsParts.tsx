@@ -242,44 +242,16 @@ export function SearchBox({
   );
 }
 
-export function Tabs<T extends string>({
-  label,
-  options,
-  value,
-  onChange,
-}: {
-  label: string;
-  options: ReadonlyArray<{ value: T; label: string }>;
-  value: T;
-  onChange: (value: T) => void;
-}) {
-  return (
-    <div className="tabs page-tabs" role="group" aria-label={label}>
-      {options.map((option) => (
-        <button
-          key={option.value}
-          type="button"
-          className="tab steady"
-          data-text={option.label}
-          aria-pressed={option.value === value}
-          onClick={() => onChange(option.value)}
-        >
-          {option.label}
-        </button>
-      ))}
-    </div>
-  );
-}
-
+/** One choice out of a few, all in view. */
 export function Segments<T extends string>({
-  className,
+  className = "",
   label,
   options,
   value,
   disabled = false,
   onChange,
 }: {
-  className: string;
+  className?: string;
   label: string;
   options: ReadonlyArray<{ value: T; label: string }>;
   value: T;
@@ -292,7 +264,8 @@ export function Segments<T extends string>({
         <button
           key={option.value}
           type="button"
-          className="segment"
+          className="segment steady"
+          data-text={option.label}
           aria-pressed={option.value === value}
           disabled={disabled}
           onClick={() => {
@@ -317,6 +290,24 @@ export function useNotice(): [string | null, (text: string | null) => void] {
     return () => clearTimeout(timer);
   }, [notice]);
   return [notice, setNotice];
+}
+
+/** What a dialog asks. A failure takes its place, so no button moves. */
+export function DialogText({
+  error,
+  children,
+}: {
+  error: string | null;
+  children: React.ReactNode;
+}) {
+  return error ? (
+    // The key makes it a new element, which is what screen readers announce.
+    <p key="error" className="dialog-said field-error" role="alert">
+      {error}
+    </p>
+  ) : (
+    <p className="dialog-said">{children}</p>
+  );
 }
 
 /** Floats over the page, so appearing never moves what is being read. */

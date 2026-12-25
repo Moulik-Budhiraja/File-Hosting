@@ -330,11 +330,37 @@ export function librarySearch(page: Page): Locator {
   return page.getByRole("searchbox", { name: "Search names and tags" });
 }
 
-/** The account at the foot of the files sidebar, which leads to settings. */
+/** The round initial at the top, which leads to the settings. */
 export function accountLink(page: Page): Locator {
+  return page.getByRole("link", { name: "Settings", exact: true });
+}
+
+/** A page at the top: Files or Tags. */
+export function mainLink(page: Page, name: "Files" | "Tags"): Locator {
   return page
-    .getByRole("navigation", { name: "Files" })
-    .getByRole("link", { name: /settings$/iu });
+    .getByRole("navigation", { name: "Main" })
+    .getByRole("link", { name });
+}
+
+/** Changes something in the view and filter panel, and closes it again. */
+export async function inFilters(
+  page: Page,
+  change: (panel: Locator) => Promise<void>,
+): Promise<void> {
+  await page.getByRole("button", { name: "View and filter" }).click();
+  const panel = page.getByRole("dialog", { name: "View and filter" });
+  await change(panel);
+  if (await panel.isVisible()) await page.keyboard.press("Escape");
+  await expect(panel).toHaveCount(0);
+}
+
+/** What the opened file says about itself, in the panel beside it. */
+export async function details(page: Page): Promise<Locator> {
+  const panel = page.getByRole("region", { name: "File details" });
+  if (!(await panel.isVisible()))
+    await page.getByRole("button", { name: "Details" }).click();
+  await expect(panel).toBeVisible();
+  return panel;
 }
 
 /** The files page belongs to this account. */
@@ -343,7 +369,11 @@ export async function expectFilesOf(
   username: string,
   timeout?: number,
 ): Promise<void> {
-  await expect(accountLink(page)).toContainText(username, { timeout });
+  await expect(accountLink(page)).toHaveAttribute(
+    "title",
+    `Signed in as ${username}`,
+    { timeout },
+  );
 }
 
 export function selected(page: Page): string | null {

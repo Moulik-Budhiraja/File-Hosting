@@ -4,9 +4,13 @@ import { makeFile } from "@/testing/fake-server";
 import {
   accessPhrase,
   awaitsThumbnail,
+  copySet,
   extensionOf,
   isTextFile,
   largePath,
+  lengthLabel,
+  rawPath,
+  sizesFor,
   thumbnailPath,
 } from "./file-view";
 
@@ -102,4 +106,45 @@ test("who can open a private file is said from the reader's side", () => {
   expect(accessPhrase("private", false)).toBe("Only the owner and admins");
   expect(accessPhrase("public", false)).toBe("Anyone with the link");
   expect(accessPhrase("protected", false)).toBe("Anyone signed in");
+});
+
+describe("the sizes a browser can choose from", () => {
+  const wide = (width: number, version?: string) =>
+    makeFile("a.png", {
+      id: "aaaaaaa",
+      mime_type: "image/png",
+      stored_image: { width, height: 100, version },
+    });
+
+  test("all that are smaller than the picture, and one of its own size", () => {
+    expect(copySet(wide(1920))).toBe(
+      "/raw/aaaaaaa/thumbnail 320w, /raw/aaaaaaa/small 768w, /raw/aaaaaaa/standard 1920w",
+    );
+    expect(copySet(wide(500))).toBe(
+      "/raw/aaaaaaa/thumbnail 320w, /raw/aaaaaaa/small 500w",
+    );
+    expect(copySet(wide(100))).toBe("/raw/aaaaaaa/thumbnail 100w");
+    expect(copySet(makeFile("a.zip"))).toBeUndefined();
+  });
+
+  test("a sharp screen asks for a little less than twice the width", () => {
+    // 451 wide would just miss the 768 copy, and take one of 1920.
+    expect(sizesFor(450.6)).toBe("(min-resolution: 1.5dppx) 370px, 451px");
+  });
+
+  test("the version is in each address, so a browser may keep what it got", () => {
+    expect(copySet(wide(300, "v2"))).toBe("/raw/aaaaaaa/thumbnail?v=v2 300w");
+    expect(rawPath(wide(300, "v2"))).toBe("/raw/aaaaaaa?v=v2");
+    expect(rawPath(wide(300))).toBe("/raw/aaaaaaa");
+  });
+});
+
+test.each([
+  [0, "0:00"],
+  [0.4, "0:01"],
+  [4.9, "0:04"],
+  [65, "1:05"],
+  [3_725, "1:02:05"],
+])("%d seconds read %s", (seconds, label) => {
+  expect(lengthLabel(seconds)).toBe(label);
 });

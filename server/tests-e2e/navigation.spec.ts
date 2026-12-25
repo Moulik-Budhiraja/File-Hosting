@@ -6,6 +6,7 @@ import {
   fileItem,
   fileLink,
   librarySearch,
+  mainLink,
   seedLibrary,
   signInContext,
 } from "./helpers";
@@ -50,8 +51,8 @@ test("sections switch in place, with Back and Forward, and links still open in a
   await expect(title).toHaveText("Account");
   await page.goForward();
   await expect(title).toHaveText("API keys");
-  await settings.getByRole("link", { name: "Files" }).click();
-  await expect(title).toHaveText("All files");
+  await mainLink(page, "Files").click();
+  await expect(title).toHaveText("Files");
   expect(documents).toBe(0);
 
   // Once on a busy machine the browser opened no tab at all, so it is asked
@@ -64,7 +65,7 @@ test("sections switch in place, with Back and Forward, and links still open in a
       { timeout: 4_000 },
     );
   }).toPass({ timeout: 20_000 });
-  await expect(title).toHaveText("All files");
+  await expect(title).toHaveText("Files");
 });
 
 test("the library is where it was left after a visit to settings", async ({
@@ -102,10 +103,7 @@ test("the library is where it was left after a visit to settings", async ({
 
   await librarySearch(page).fill("place-1");
   await accountLink(page).click();
-  await page
-    .getByRole("navigation", { name: "Settings" })
-    .getByRole("link", { name: "Files" })
-    .click();
+  await mainLink(page, "Files").click();
   await expect(librarySearch(page)).toHaveValue("place-1");
   await expect(page.getByRole("checkbox")).toHaveCount(10);
 });

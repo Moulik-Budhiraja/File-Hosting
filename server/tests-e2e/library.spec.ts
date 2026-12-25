@@ -5,6 +5,8 @@ import {
   ensureUser,
   fileItem,
   fileLink,
+  inFilters,
+  mainLink,
   seedLibrary,
   signInContext,
   uploadFile,
@@ -12,8 +14,9 @@ import {
   type SeededUser,
 } from "./helpers";
 
-// The library loads 120 files at a time, so anything past that proves the
-// server filters before it pages, and that scrolling brings the rest.
+// A page comes with its first 120 files, so more than that proves that the
+// server filters before it cuts them off, and that the rest arrive by
+// themselves.
 const PAGE = 120;
 const NOISE = PAGE + 15;
 
@@ -60,31 +63,32 @@ test("a member's own files are found behind a full page of others' files", async
   await page.goto("/files");
   await expect(fileItem(page, "mine-needle.txt")).toBeVisible();
   await expect(page.getByRole("checkbox")).toHaveCount(3);
-  await expect(page.getByRole("heading", { level: 1 })).toHaveText("My files");
+  await page.waitForLoadState("networkidle");
 
+  // Every file is here by now, so nothing has to be asked for.
   const requests: string[] = [];
   page.on("request", (request) => {
-    if (request.url().includes("/api/files?")) requests.push(request.url());
+    if (request.url().includes("/api/")) requests.push(request.url());
   });
-  await page.getByRole("button", { name: "Filter" }).click();
-  await expect(
-    page.getByRole("menuitemradio", { name: "Me", exact: true }),
-  ).toHaveAttribute("aria-checked", "true");
-  await page.getByRole("menuitemradio", { name: "Everyone" }).click();
+  await inFilters(page, async (panel) => {
+    await expect(
+      panel.getByRole("radio", { name: "You", exact: true }),
+    ).toBeChecked();
+    await panel.getByRole("radio", { name: "Everyone" }).click();
+  });
   await expect(page).toHaveURL(/scope=all/u);
   await expect(page.getByRole("heading", { name: "noise-pile" })).toBeVisible();
-  await expect(page.getByRole("heading", { level: 1 })).toHaveText("All files");
-  expect(requests.some((url) => url.includes("owner=me"))).toBe(false);
+  expect(requests).toEqual([]);
 
   // The choice survives a reload, and taking it back leaves a clean URL.
   await page.reload();
   await expect(page.getByRole("heading", { name: "noise-pile" })).toBeVisible();
-  await page.getByRole("button", { name: "Remove filter Everyone's" }).click();
+  await page.getByRole("button", { name: "Remove filter Everyone’s" }).click();
   await expect(page).toHaveURL(/\/files$/u);
   await expect(page.getByRole("checkbox")).toHaveCount(3);
 });
 
-test("scrolling brings every file, and a big batch never buries the rest", async ({
+test("a big batch never buries the rest, opens in place, and scrolls to its end", async ({
   context,
   page,
   baseURL,
@@ -92,18 +96,25 @@ test("scrolling brings every file, and a big batch never buries the rest", async
   await signInContext(context, baseURL!, owner.username, owner.password);
   await page.goto("/files?scope=all");
   const pile = page.getByRole("region", { name: /^noise-pile, / });
-  await expect(pile.getByRole("button", { name: /^Show all/ })).toBeVisible();
-  expect(await pile.getByRole("checkbox").count()).toBeLessThan(20);
+  const rest = pile.getByRole("link", { name: /^Show \d+ more files$/ });
+  await expect(rest).toBeVisible();
+  const folded = await pile.getByRole("checkbox").count();
+  expect(folded).toBeLessThan(20);
+  await rest.click();
+  await expect(page).toHaveURL(/\/files\?scope=all$/u);
+  await expect(rest).toHaveCount(0);
+  await pile.getByRole("button", { name: "Show less" }).click();
+  await expect(rest).toBeVisible();
 
+  await page.setViewportSize({ width: 700, height: 400 });
   await page.goto("/files?scope=all&tag=noise-pile");
   await expect(page.getByRole("heading", { name: "noise-pile" })).toBeVisible();
-  await page.mouse.move(800, 600);
-  await expect(async () => {
-    await page.mouse.wheel(0, 4000);
-    await expect(page.getByRole("checkbox")).toHaveCount(NOISE, {
-      timeout: 250,
-    });
-  }).toPass({ timeout: 10_000 });
+  await expect(page.getByText(`${NOISE} files`, { exact: true })).toBeVisible();
+  // Only what is near the screen is drawn. The oldest file is at the end.
+  expect(await page.getByRole("checkbox").count()).toBeLessThan(NOISE);
+  await expect(fileItem(page, "noise-0.txt")).toHaveCount(0);
+  await page.keyboard.press("End");
+  await expect(fileItem(page, "noise-0.txt")).toBeInViewport();
 
   // A file far past the first page still opens from its link.
   const listed = await context.request.get(
@@ -121,47 +132,48 @@ test("tags, kinds and access narrow the list through the URL", async ({
   baseURL,
 }) => {
   await signInContext(context, baseURL!, owner.username, owner.password);
+  const title = page.getByRole("heading", { level: 1 });
   await page.goto("/files");
-  const side = page.getByRole("navigation", { name: "Files" });
-  await side.getByRole("link", { name: /^Field Trip/ }).click();
-  await expect(page.getByRole("heading", { level: 1 })).toHaveText(
-    "Field Trip",
-  );
-  await expect(side.getByRole("link", { name: /^Field Trip/ })).toHaveAttribute(
-    "aria-current",
-    "page",
-  );
+  // The title of a group leads to all files with its tag.
+  await page.getByRole("link", { name: "Field Trip", exact: true }).click();
+  await expect(title).toHaveText("Field Trip");
   await expect(fileItem(page, "mine-tagged.txt")).toBeVisible();
   await expect(fileItem(page, "mine-needle.txt")).toHaveCount(0);
 
-  await side.getByRole("link", { name: /^Untagged/ }).click();
+  // So does the page with all of the tags.
+  await mainLink(page, "Tags").click();
+  await expect(title).toHaveText("Tags");
+  await expect(
+    page.getByRole("link", { name: "Field Trip, 1 file" }),
+  ).toBeVisible();
+  await page.getByRole("link", { name: "Untagged, 2 files" }).click();
+  await expect(title).toHaveText("Untagged");
   await expect(fileItem(page, "mine-needle.txt")).toBeVisible();
   await expect(fileItem(page, "mine-tagged.txt")).toHaveCount(0);
 
   await page.goBack();
-  await expect(page.getByRole("heading", { level: 1 })).toHaveText(
-    "Field Trip",
-  );
+  await expect(title).toHaveText("Tags");
   await page.goBack();
-  await expect(page.getByRole("heading", { level: 1 })).toHaveText("My files");
+  await expect(title).toHaveText("Field Trip");
+  await page.goBack();
+  await expect(title).toHaveText("Files");
 
-  const kinds = page.getByRole("group", { name: "Kind of file" });
-  await kinds.getByRole("button", { name: "Images" }).click();
-  await expect(
-    page.getByRole("heading", { name: "No files match" }),
-  ).toBeVisible();
-  await kinds.getByRole("button", { name: "Other" }).click();
-  await page.getByRole("button", { name: "Filter" }).click();
-  await page.getByRole("menuitemradio", { name: "Private" }).click();
+  await inFilters(page, async (panel) => {
+    await panel.getByRole("radio", { name: "Pictures" }).click();
+    await expect(
+      page.getByRole("heading", { name: "No files match" }),
+    ).toBeAttached();
+    await panel.getByRole("radio", { name: "Other" }).click();
+    await panel.getByRole("radio", { name: "Only you" }).click();
+  });
   await expect(fileItem(page, "mine-tagged.txt")).toBeVisible();
   await expect(fileItem(page, "mine-needle.txt")).toHaveCount(0);
   await page.reload();
-  await expect(kinds.getByRole("button", { name: "Other" })).toHaveAttribute(
-    "aria-pressed",
-    "true",
-  );
   await expect(
-    page.getByRole("button", { name: "Remove filter Private" }),
+    page.getByRole("button", { name: "Remove filter Other" }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "Remove filter Only you" }),
   ).toBeVisible();
   await expect(page.getByRole("checkbox")).toHaveCount(1);
 });
@@ -174,11 +186,13 @@ test("the list layout keeps each fact on one line and stays chosen", async ({
   await signInContext(context, baseURL!, owner.username, owner.password);
   await page.setViewportSize({ width: 1440, height: 960 });
   await page.goto("/files");
-  await page.getByRole("button", { name: "List", exact: true }).click();
+  await inFilters(page, (panel) =>
+    panel.getByRole("radio", { name: "List" }).click(),
+  );
   await page.reload();
-  await expect(
-    page.getByRole("button", { name: "List", exact: true }),
-  ).toHaveAttribute("aria-pressed", "true");
+  await inFilters(page, (panel) =>
+    expect(panel.getByRole("radio", { name: "List" })).toBeChecked(),
+  );
   const row = fileLink(page, "mine-tagged.txt");
   await expect(row).toContainText("Field Trip");
   await expect(row).toContainText("15 B");
@@ -210,17 +224,19 @@ test("an empty library offers one thing to do, and a failed load offers Retry", 
     0,
   );
 
-  // The next view is one the page has no answer for yet.
-  await page.route("**/api/files?**", (route) =>
-    route.fulfill({ status: 503, json: { error: { code: "offline" } } }),
-  );
-  await page.getByRole("button", { name: "Filter" }).click();
-  await page.getByRole("menuitemradio", { name: "Everyone" }).click();
+  // From the settings, the page has no files of its own yet.
+  await page.goto("/account");
+  for (const path of ["**/api/files?**", "**/api/library"])
+    await page.route(path, (route) =>
+      route.fulfill({ status: 503, json: { error: { code: "offline" } } }),
+    );
+  await mainLink(page, "Files").click();
   const failed = page.getByRole("alert").filter({ hasText: "Couldn't load" });
   await expect(failed).toBeVisible();
   await expect(page.getByText(/\/api\//u)).toHaveCount(0);
-  await page.unroute("**/api/files?**");
+  await page.unrouteAll();
   await failed.getByRole("button", { name: "Retry" }).click();
+  await page.getByRole("button", { name: "Show everyone's files" }).click();
   await expect(page.getByRole("heading", { name: "noise-pile" })).toBeVisible();
 });
 

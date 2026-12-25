@@ -4,6 +4,8 @@ import {
   screen,
   waitFor,
   within,
+  type BoundFunctions,
+  type queries,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
@@ -21,6 +23,7 @@ import {
   settle,
   settleTyping,
   shownFiles,
+  toast,
 } from "@/testing/console";
 import { ada, FakeServer, makeFile, problem, sam } from "@/testing/fake-server";
 import { FakeUpload } from "@/testing/fake-uploads";
@@ -48,18 +51,32 @@ const press = async (name: string) => {
   fireEvent.click(screen.getByRole("button", { name }));
   await settle();
 };
-const openTag = async (name: RegExp) => {
-  const side = screen.getByRole("navigation", { name: "Files" });
-  fireEvent.click(within(side).getByRole("link", { name }));
+/** The title of the first group of files with this tag leads to all of them. */
+const openTag = async (name: string) => {
+  fireEvent.click(screen.getAllByRole("link", { name })[0]!);
   await settle();
 };
-const filter = async (name: string) => {
-  fireEvent.click(screen.getByRole("button", { name: "Filter" }));
-  const menu = screen.getByRole("menu", { name: "Filter" });
-  fireEvent.click(within(menu).getByText(name));
+const inPanel = async (
+  act: (panel: BoundFunctions<typeof queries>) => void,
+) => {
+  fireEvent.click(screen.getByRole("button", { name: "View and filter" }));
+  act(within(screen.getByRole("dialog", { name: "View and filter" })));
+  await settle();
+  if (screen.queryByRole("dialog", { name: "View and filter" }))
+    fireEvent.keyDown(document.activeElement!, { key: "Escape" });
   await settle();
 };
+const filter = (group: string, name: string) =>
+  inPanel((panel) =>
+    fireEvent.click(
+      within(panel.getByRole("radiogroup", { name: group })).getByRole(
+        "radio",
+        { name },
+      ),
+    ),
+  );
 const lists = (server: FakeServer) => server.sent("GET", "/api/files");
+const wholes = (server: FakeServer) => server.sent("GET", "/api/library");
 
 function library() {
   return [
@@ -71,37 +88,53 @@ function library() {
 }
 
 describe("opening the library", () => {
-  test("a page sent with its files shows them without asking for anything", async () => {
+  test("a page sent with its files shows them, then asks for the rest at once", async () => {
     const server = new FakeServer(library());
+    const slow = server.hold("GET", "/api/library");
     await openConsole(server);
     expect(shownFiles()).toEqual(["lock.png", "lock.mp4", "notes.txt", "site"]);
     expect(
-      screen.getByRole("heading", { level: 1, name: "All files" }),
+      screen.getByRole("heading", { level: 1, name: "Files" }),
     ).toBeTruthy();
-    const side = screen.getByRole("navigation", { name: "Files" });
+    expect(document.title).toBe("Files");
+    expect(server.requests.map(({ url }) => url)).toEqual(["/api/library"]);
+    slow.release();
+    await settle();
+    expect(shownFiles()).toEqual(["lock.png", "lock.mp4", "notes.txt", "site"]);
+  });
+
+  test("once every file is here, nothing that is looked for asks the server", async () => {
+    const server = new FakeServer(library());
+    await openConsole(server);
+    server.requests.length = 0;
+    await openTag("bcu");
+    expect(shownFiles()).toEqual(["lock.png", "lock.mp4"]);
+    await filter("Kind", "Videos");
+    expect(shownFiles()).toEqual(["lock.mp4"]);
+    fireEvent.change(box(), { target: { value: "nothing" } });
+    await settleTyping();
     expect(
-      within(side)
-        .getAllByRole("link")
-        .slice(0, -1)
-        .map((link) => link.textContent),
-    ).toEqual(["All files4", "bcu2", "web1", "Untagged1"]);
+      screen.getByRole("heading", { name: "No files match" }),
+    ).toBeTruthy();
     expect(server.requests).toEqual([]);
   });
 
   test("without them, it asks and says it is loading", async () => {
     const server = new FakeServer(library());
-    const slow = server.hold("GET", "/api/files");
+    const slow = server.hold("GET", "/api/library");
     await openConsole(server, "/files", { responses: {} });
     expect(screen.getByRole("status").textContent).toBe("Loading…");
     expect(screen.queryByText("No files")).toBeNull();
     slow.release();
     await settle();
     expect(shownFiles()).toHaveLength(4);
-    expect(lists(server)).toHaveLength(1);
+    expect(wholes(server)).toHaveLength(1);
+    expect(lists(server)).toHaveLength(0);
   });
 
   test("a load that fails offers a retry and shows no internals", async () => {
     const server = new FakeServer(library());
+    server.answer("GET", "/api/library", () => problem(500, "boom"), 1);
     server.answer("GET", "/api/files", () => problem(500, "boom"), 1);
     await openConsole(server, "/files", { responses: {} });
     const alert = screen.getByRole("alert");
@@ -117,7 +150,7 @@ describe("opening the library", () => {
     server.pageSize = 2;
     await openConsole(server);
     server.answer("GET", "/api/files", () => problem(503), 1);
-    await filter("Anyone");
+    await filter("Who can open it", "Anyone");
     expect(shownFiles()).toEqual(["lock.png", "lock.mp4"]);
     expect(screen.getByRole("alert").textContent).toContain(
       "Couldn't load files",
@@ -133,7 +166,7 @@ describe("opening the library", () => {
     expect(screen.getByRole("heading", { name: "No files" })).toBeTruthy();
     expect(screen.queryByText("Clear filters")).toBeNull();
 
-    await filter("Private");
+    await filter("Who can open it", "Only you");
     expect(
       screen.getByRole("heading", { name: "No files match" }),
     ).toBeTruthy();
@@ -162,18 +195,15 @@ describe("the address bar", () => {
     );
     expect(box().value).toBe("lock");
     expect(screen.getByRole("heading", { level: 1, name: "bcu" })).toBeTruthy();
-    const kinds = screen.getByRole("group", { name: "Kind of file" });
     expect(
-      within(kinds)
-        .getAllByRole("button", { pressed: true })
-        .map((tab) => tab.textContent),
-    ).toEqual(["Images"]);
-    expect(
-      screen.getByRole("button", { name: "Remove filter Anyone" }),
-    ).toBeTruthy();
-    expect(
-      screen.getByRole("button", { name: "Remove filter Mine" }),
-    ).toBeTruthy();
+      screen
+        .getAllByRole("button", { name: /^Remove filter / })
+        .map((each) => each.textContent),
+    ).toEqual(["Pictures", "Anyone", "Yours"]);
+    expect(document.querySelector(".library-count")!.textContent).toBe(
+      "1 file",
+    );
+    expect(document.title).toBe("bcu");
     expect(shownFiles()).toEqual(["lock.png"]);
   });
 
@@ -188,13 +218,7 @@ describe("the address bar", () => {
     fireEvent.keyDown(document.body, { key: "Escape" });
     await settle();
     expect(scrolled).not.toHaveBeenCalled();
-    fireEvent.click(
-      within(screen.getByRole("navigation", { name: "Files" })).getByRole(
-        "link",
-        { name: /^bcu/u },
-      ),
-    );
-    await settle();
+    await openTag("bcu");
     expect(scrolled).toHaveBeenCalledExactlyOnceWith(0, 0);
     await goBack();
     expect(scrolled).toHaveBeenCalledOnce();
@@ -203,10 +227,10 @@ describe("the address bar", () => {
   test("Back and Forward walk through tags, filters and opened files", async () => {
     const server = new FakeServer(library());
     await openConsole(server);
-    await openTag(/^bcu/u);
+    await openTag("bcu");
     expect(search()).toBe("?tag=bcu");
     expect(shownFiles()).toEqual(["lock.png", "lock.mp4"]);
-    await press("Videos");
+    await filter("Kind", "Videos");
     expect(search()).toBe("?tag=bcu&kind=video");
     clickFile("lock.mp4");
     await settle();
@@ -226,37 +250,50 @@ describe("the address bar", () => {
 
   test("a word typed is one step, not one for every letter", async () => {
     await openConsole(new FakeServer(library()));
-    await openTag(/^bcu/u);
+    await openTag("bcu");
     const steps = window.history.length;
     for (const text of ["m", "mp", "mp4"])
       fireEvent.change(box(), { target: { value: text } });
     expect(search()).toBe("?q=mp4&tag=bcu");
-    expect(window.history.length).toBe(steps);
+    expect(window.history.length).toBe(steps + 1);
     await settleTyping();
+    // Back leads to what was there before it.
     await goBack();
     expect(box().value).toBe("");
+    expect(search()).toBe("?tag=bcu");
+    // So does emptying it, by which the search is gone from the history.
+    fireEvent.change(box(), { target: { value: "png" } });
+    await settleTyping();
+    expect(shownFiles()).toEqual(["lock.png"]);
+    fireEvent.keyDown(box(), { key: "Escape" });
+    await waitFor(() => expect(search()).toBe("?tag=bcu"));
+    expect(window.history.length).toBe(steps + 1);
+    await goBack();
     expect(shownFiles()).toHaveLength(4);
   });
 
-  test("every filter can be set from the menu and taken off again", async () => {
-    const server = new FakeServer(library());
+  test("every filter can be set from the panel and taken off again", async () => {
+    // Too many files to send at once, so the server does the filtering.
+    const server = new FakeServer(library(), { pageSize: 9 });
     await openConsole(server);
-    await filter("Private");
-    await filter("Me");
+    await filter("Who can open it", "Only you");
+    await filter("Uploaded by", "You");
     expect(search()).toBe("?visibility=private&scope=mine");
     expect(shownFiles()).toEqual(["notes.txt"]);
     expect(Object.fromEntries(lists(server).at(-1)!.params)).toMatchObject({
       visibility: "private",
       owner: "me",
     });
-    await press("Remove filter Private");
+    await press("Remove filter Only you");
     expect(search()).toBe("?scope=mine");
-    await press("Remove filter Mine");
+    await press("Remove filter Yours");
     expect(search()).toBe("");
-    await filter("Folders only");
+    await inPanel((panel) =>
+      fireEvent.click(panel.getByRole("checkbox", { name: "Folders only" })),
+    );
     expect(search()).toBe("?archive=tar.gz");
     expect(shownFiles()).toEqual(["site"]);
-    await filter("Clear filters");
+    await inPanel((panel) => fireEvent.click(panel.getByText("Clear filters")));
     expect(search()).toBe("");
     expect(shownFiles()).toHaveLength(4);
   });
@@ -284,13 +321,10 @@ describe("whose files", () => {
   ];
 
   test("a member starts with their own, filtered by the server", async () => {
-    const server = new FakeServer(files(), { viewer: sam });
+    const server = new FakeServer(files(), { viewer: sam, pageSize: 9 });
     await openConsole(server, "/files", { responses: {} });
     expect(lists(server)[0]!.params.get("owner")).toBe("me");
     expect(shownFiles()).toEqual(["mine.zip"]);
-    expect(
-      screen.getByRole("heading", { level: 1, name: "My files" }),
-    ).toBeTruthy();
     expect(search()).toBe("");
     expect(screen.queryByRole("button", { name: /Remove filter/u })).toBeNull();
     // Only an admin may ask who everyone is.
@@ -306,9 +340,9 @@ describe("whose files", () => {
   });
 
   test("a member's choice of everyone's files survives a reload", async () => {
-    const server = new FakeServer(files(), { viewer: sam });
+    const server = new FakeServer(files(), { viewer: sam, pageSize: 9 });
     const first = await openConsole(server);
-    await filter("Everyone");
+    await filter("Uploaded by", "Everyone");
     expect(search()).toBe("?scope=all");
     expect(lists(server).at(-1)!.params.has("owner")).toBe(false);
     expect(shownFiles()).toEqual(["mine.zip", "shared.zip"]);
@@ -316,7 +350,7 @@ describe("whose files", () => {
     first.unmount();
     await openConsole(server, `/files${search()}`);
     expect(shownFiles()).toEqual(["mine.zip", "shared.zip"]);
-    await press("Remove filter Everyone's");
+    await press("Remove filter Everyone’s");
     expect(search()).toBe("");
     expect(shownFiles()).toEqual(["mine.zip"]);
   });
@@ -344,7 +378,7 @@ describe("searching", () => {
   });
 
   test("a wildcard is matched against whole names", async () => {
-    const server = new FakeServer(library());
+    const server = new FakeServer(library(), { pageSize: 9 });
     await openConsole(server);
     fireEvent.change(box(), { target: { value: "*.mp4" } });
     await settleTyping();
@@ -377,23 +411,26 @@ describe("searching", () => {
 
 describe("answers that arrive late", () => {
   test("a slow old answer never replaces the filter chosen after it", async () => {
-    const server = new FakeServer(library());
-    const slow = server.hold("GET", ({ params }) => !params.has("visibility"));
+    const server = new FakeServer(library(), { pageSize: 9 });
+    const slow = server.hold(
+      "GET",
+      ({ path, params }) => path === "/api/files" && !params.has("visibility"),
+    );
     await openConsole(server, "/files", { responses: {} });
-    await filter("Private");
+    await filter("Who can open it", "Only you");
     expect(shownFiles()).toEqual(["notes.txt"]);
     slow.release();
     await settle();
     expect(shownFiles()).toEqual(["notes.txt"]);
-    await press("Remove filter Private");
+    await press("Remove filter Only you");
     expect(shownFiles()).toHaveLength(4);
   });
 
   test("leaving the console stops what was still loading", async () => {
     const server = new FakeServer(library());
-    server.hold("GET", "/api/files");
+    server.hold("GET", "/api/library");
     const view = await openConsole(server, "/files", { responses: {} });
-    const [request] = lists(server);
+    const [request] = wholes(server);
     expect(request!.signal!.aborted).toBe(false);
     view.unmount();
     expect(request!.signal!.aborted).toBe(true);
@@ -452,11 +489,18 @@ describe("long lists", () => {
 
   test("a large batch is folded, and opens and closes", async () => {
     await openConsole(new FakeServer(many(30, { tags: ["scans"] })));
-    expect(shownFiles()).toHaveLength(20);
-    await press("Show all 30");
+    const folded = shownFiles().length;
+    expect(folded).toBeGreaterThan(5);
+    expect(folded).toBeLessThan(20);
+    fireEvent.click(
+      screen.getByRole("link", { name: `Show ${30 - folded} more files` }),
+    );
+    await settle();
+    // It opens in place, without a page of its own.
+    expect(search()).toBe("");
     expect(shownFiles()).toHaveLength(30);
     await press("Show less");
-    expect(shownFiles()).toHaveLength(20);
+    expect(shownFiles()).toHaveLength(folded);
   });
 
   test("inside a tag nothing is folded away", async () => {
@@ -480,16 +524,15 @@ test("files that share a name say when each was uploaded", async () => {
       makeFile("lock.zip", at("09:16")),
     ]),
   );
-  const notes = Array.from(
-    document.querySelectorAll(".tile"),
-    (tile) => tile.querySelector(".tile-time")?.textContent ?? null,
+  const facts = Array.from(
+    document.querySelectorAll(".card-facts"),
+    (each) => each.textContent,
   );
   // Written in the time zone of whoever runs this.
-  expect(notes).toEqual([
-    expect.stringMatching(/:42 [AP]M$/u),
-    // The others in the group say so too, which keeps the rows even.
-    expect.stringMatching(/:00 [AP]M$/u),
-    expect.stringMatching(/:16 [AP]M$/u),
+  expect(facts).toEqual([
+    expect.stringMatching(/^1 KB, \d+:42 [AP]M$/u),
+    "1 KB",
+    expect.stringMatching(/^1 KB, \d+:16 [AP]M$/u),
   ]);
 });
 
@@ -502,22 +545,19 @@ describe("as a list", () => {
       makeFile("c.zip", { tags: ["docs"] }),
     ]);
     await openConsole(server, "/files?tag=bcu");
-    await press("List");
-    const rows = () => document.querySelector(".rows")!;
+    await filter("Layout", "List");
     const tags = () =>
-      [...rows().querySelectorAll(".row-tag")].map((each) => each.textContent);
-    expect(rows().hasAttribute("data-one-tag")).toBe(true);
+      [...document.querySelectorAll(".row-tag")].map(
+        (each) => each.textContent,
+      );
     expect(tags()).toEqual(["", ""]);
     expect(
       screen.getByRole("link", { name: /^a-very/u }).getAttribute("aria-label"),
     ).toMatch(new RegExp(`^${long}, Only you and admins, 1 KB, `, "u"));
 
-    server.files = server.files.map((file) =>
-      file.name === "a.zip" ? { ...file, tags: ["bcu", "docs"] } : file,
-    );
-    await openTag(/^docs/u);
-    expect(rows().hasAttribute("data-one-tag")).toBe(false);
-    expect(tags()).toEqual(["bcu", ""]);
+    fireEvent.click(screen.getByRole("link", { name: "All files" }));
+    await settle();
+    expect(tags()).toEqual(["bcu", "bcu", "docs"]);
   });
 
   test("rows show tag, size and time, and the choice is remembered", async () => {
@@ -529,13 +569,13 @@ describe("as a list", () => {
         }),
       ]),
     );
-    await press("List");
+    await filter("Layout", "List");
     const row = fileLink("scan.pdf");
     expect(within(row).getByText("640 MB")).toBeTruthy();
     expect(within(row).getByText("tax, 2026")).toBeTruthy();
     expect(within(row).getByText(/^Today, \d/u)).toBeTruthy();
     expect(document.cookie).toContain("fs_view=list");
-    await press("Grid");
+    await filter("Layout", "Grid");
     expect(document.cookie).toContain("fs_view=grid");
   });
 
@@ -549,9 +589,13 @@ describe("as a list", () => {
       "/files",
       { layout: "list" },
     );
-    expect(fileLink("a.zip").textContent).toContain("Only you and admins");
-    expect(fileLink("b.zip").textContent).toContain("Anyone signed in");
-    expect(fileLink("c.zip").textContent).not.toContain("Anyone");
+    const spoken = (name: string) => fileLink(name).getAttribute("aria-label");
+    expect(spoken("a.zip")).toContain("Only you and admins");
+    expect(spoken("b.zip")).toContain("Anyone signed in");
+    expect(spoken("c.zip")).not.toContain("Anyone");
+    await filter("Layout", "Grid");
+    expect(spoken("a.zip")).toContain("Only you and admins");
+    expect(spoken("c.zip")).not.toContain("Anyone");
   });
 });
 
@@ -576,10 +620,10 @@ test.each([
 
 describe("answers about the person", () => {
   test("an ended session goes to sign-in and comes back to this exact view", async () => {
-    const server = new FakeServer(library());
+    const server = new FakeServer(library(), { pageSize: 9 });
     const { leaveTo } = await openConsole(server);
     server.viewer = null;
-    await press("Videos");
+    await filter("Kind", "Videos");
     expect(leaveTo).toHaveBeenCalledTimes(1);
     const [path, query] = (leaveTo.mock.calls[0]![0] as string).split("?");
     expect(path).toBe("/login");
@@ -591,11 +635,12 @@ describe("answers about the person", () => {
 
   test("a refused change asks who is signed in before showing more", async () => {
     const [file] = library();
-    const server = new FakeServer([file!]);
+    const server = new FakeServer([file!], { pageSize: 9 });
     await openConsole(server, `/files?sel=${file!.id}`);
     server.answer("PATCH", `/api/files/${file!.id}`, () => problem(403));
     server.viewer = { ...ada, role: "member" };
-    fireEvent.click(screen.getByRole("radio", { name: "Private" }));
+    fireEvent.keyDown(document.body, { key: "i" });
+    fireEvent.click(screen.getByRole("radio", { name: "Only you" }));
     await settle();
     expect(server.sent("GET", "/api/auth/me")).toHaveLength(1);
     // Now a member, so the library starts again from their own files.
@@ -616,12 +661,13 @@ describe("keeping up", () => {
     fireEvent.focus(window);
     await settle();
     expect(shownFiles()).toEqual(["new.zip"]);
-    expect(screen.getAllByRole("link", { name: /^fresh/u })).toHaveLength(2);
+    expect(screen.getByRole("link", { name: "fresh" })).toBeTruthy();
   });
 
   test("a hidden tab asks for nothing", async () => {
     const server = new FakeServer(library());
     await openConsole(server);
+    server.requests.length = 0;
     vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
     fireEvent(document, new Event("visibilitychange"));
     await pass(20_000);
@@ -633,15 +679,15 @@ describe("keeping up", () => {
     const server = new FakeServer([photo]);
     await openConsole(server);
     await pass(5_100);
-    expect(lists(server).length).toBeGreaterThan(0);
+    expect(wholes(server).length).toBeGreaterThan(1);
     server.files = [{ ...photo, stored_image: { width: 640, height: 400 } }];
     await pass(2_600);
     expect(fileLink("new.png").querySelector("img")?.getAttribute("src")).toBe(
       `/raw/${photo.id}/thumbnail`,
     );
-    const asked = lists(server).length;
+    const asked = wholes(server).length;
     await pass(20_000);
-    expect(lists(server)).toHaveLength(asked);
+    expect(wholes(server)).toHaveLength(asked);
   });
 });
 
@@ -657,7 +703,7 @@ test("a small picture that won't load gives way to the file's kind", async () =>
   const picture = fileLink("photo.png").querySelector("img")!;
   fireEvent.error(picture);
   expect(fileLink("photo.png").querySelector("img")).toBeNull();
-  expect(fileLink("photo.png").textContent).toBe("PNGphoto.png");
+  expect(fileLink("photo.png").textContent).toBe("PNGphoto.png1 KB");
 });
 
 test("the link button copies the page link, and says when it can't", async () => {
@@ -665,13 +711,13 @@ test("the link button copies the page link, and says when it can't", async () =>
   await openConsole(new FakeServer([file!]));
   await press("Copy link to lock.png");
   expect(copied).toEqual([file!.preview_url]);
-  expect(screen.getByRole("status").textContent).toBe("Link copied");
+  expect(toast()).toBe("Link copied");
   // Copying is not opening.
   expect(screen.queryByRole("dialog")).toBeNull();
 
   navigator.clipboard.writeText = () => Promise.reject(new Error("denied"));
   await press("Copy link to lock.png");
-  expect(screen.getByRole("status").textContent).toContain(file!.preview_url);
+  expect(toast()).toContain(file!.preview_url);
 });
 
 test("a tag count follows an upload in the scope that is on screen", async () => {
@@ -686,6 +732,7 @@ test("a tag count follows an upload in the scope that is on screen", async () =>
   FakeUpload.open[0]!.store(upload);
   await settle();
   expect(shownFiles()).toEqual(["a.txt"]);
-  const side = screen.getByRole("navigation", { name: "Files" });
-  expect(within(side).getByRole("link", { name: /^trip ?1$/u })).toBeTruthy();
+  fireEvent.click(screen.getByRole("link", { name: "Tags" }));
+  await settle();
+  expect(screen.getByRole("link", { name: "trip, 1 file" })).toBeTruthy();
 });

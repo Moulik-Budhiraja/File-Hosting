@@ -43,12 +43,17 @@ afterEach(() => {
 });
 
 const viewer = () => screen.queryByRole("dialog", { name: /./u });
-const details = () =>
-  within(screen.getByRole("region", { name: "File details" }));
+/** The panel beside the file, which is closed until it is asked for. */
+const panel = () => {
+  const name = "File details";
+  if (!screen.queryByRole("region", { name }))
+    fireEvent.click(screen.getByRole("button", { name: "Details" }));
+  return screen.getByRole("region", { name });
+};
+const details = () => within(panel());
 /** What the panel says about the file, by label. */
 const facts = () => {
-  const panel = screen.getByRole("region", { name: "File details" });
-  const terms = [...panel.querySelectorAll("dt")];
+  const terms = [...panel().querySelectorAll("dt")];
   return Object.fromEntries(
     terms.map((term) => [
       term.textContent,
@@ -92,7 +97,9 @@ test("a file opened by its link closes when it is deleted elsewhere", async () =
   );
   fireEvent.focus(window);
   await settle();
-  expect(screen.getByRole("button", { name: "Remove tag found" })).toBeTruthy();
+  expect(
+    details().getByRole("button", { name: "Remove tag found" }),
+  ).toBeTruthy();
 
   server.files = server.files.filter((file) => file.id !== old.id);
   fireEvent.focus(window);
@@ -181,7 +188,7 @@ describe("opening and moving", () => {
     await openConsole(new FakeServer(three()));
     const behind = () => [
       screen.getByRole("searchbox", { name: "Search names and tags" }),
-      screen.getByRole("navigation", { name: "Files" }),
+      screen.getByRole("navigation", { name: "Main" }),
       fileLink("a.zip"),
     ];
     clickFile("a.zip");
@@ -354,7 +361,7 @@ describe("what it shows", () => {
     await pass(6_000);
     fireEvent.focus(window);
     await settle();
-    expect(server.sent("GET", "/api/files")).toHaveLength(1);
+    expect(server.sent("GET", "/api/library")).toHaveLength(2);
     expect(screen.getByText("hello")).toBeTruthy();
     expect(server.sent("GET", `/raw/${file.id}`)).toHaveLength(1);
   });
@@ -422,6 +429,7 @@ describe("changing a file", () => {
     const file = makeFile("a.zip");
     const server = new FakeServer([file]);
     await openFile(server, file);
+    panel();
     expect(chosen()).toBe("Anyone");
     const slow = server.hold("PATCH", `/api/files/${file.id}`);
     fireEvent.click(screen.getByRole("radio", { name: "Signed in" }));
@@ -433,8 +441,8 @@ describe("changing a file", () => {
     server.answer("PATCH", `/api/files/${file.id}`, () =>
       problem(400, "Not while it is shared"),
     );
-    fireEvent.click(screen.getByRole("radio", { name: "Private" }));
-    expect(chosen()).toBe("Private");
+    fireEvent.click(screen.getByRole("radio", { name: "Only you" }));
+    expect(chosen()).toBe("Only you");
     await settle();
     expect(chosen()).toBe("Signed in");
     expect(screen.getByText("Not while it is shared.")).toBeTruthy();
@@ -444,6 +452,7 @@ describe("changing a file", () => {
     const files = three();
     const server = new FakeServer(files);
     await openFile(server, files[1]!);
+    panel();
     screen.getByRole("radio", { name: "Anyone" }).focus();
     await key("ArrowRight");
     expect(document.activeElement).toBe(
@@ -458,6 +467,7 @@ describe("changing a file", () => {
     const file = makeFile("a.zip", { tags: ["old", "trip"] });
     const server = new FakeServer([file]);
     await openFile(server, file);
+    panel();
     await press("Remove tag old");
     expect(details().queryByText("old")).toBeNull();
     await press("Add tag");
@@ -471,6 +481,42 @@ describe("changing a file", () => {
     await key("Escape");
     expect(screen.queryByLabelText("Find or add a tag")).toBeNull();
     expect(screen.getByRole("dialog", { name: "a.zip" })).toBeTruthy();
+  });
+
+  test("taking off the tag of the list leaves the way to the next file", async () => {
+    const tagged = ["a.txt", "b.txt", "c.txt"].map((name) =>
+      makeFile(name, { tags: ["bcu"], mime_type: "text/plain" }),
+    );
+    await openConsole(new FakeServer(tagged), "/files?tag=bcu");
+    clickFile("b.txt");
+    await settle();
+    await key("i");
+    fireEvent.click(screen.getByRole("button", { name: "Remove tag bcu" }));
+    await settle();
+    expect(shownFiles({ behind: true })).toEqual(["a.txt", "c.txt"]);
+    expect(screen.getByRole("dialog", { name: "b.txt" })).toBeTruthy();
+    await key("ArrowRight");
+    expect(screen.getByRole("dialog", { name: "c.txt" })).toBeTruthy();
+    await key("ArrowLeft");
+    expect(screen.getByRole("dialog", { name: "a.txt" })).toBeTruthy();
+  });
+
+  test("what is open on top of a file goes away with it", async () => {
+    const server = new FakeServer([makeFile("a.txt"), makeFile("b.txt")]);
+    await openConsole(server);
+    clickFile("a.txt");
+    await settle();
+    fireEvent.click(screen.getByRole("button", { name: "More" }));
+    expect(screen.getByRole("menu")).toBeTruthy();
+    await goBack();
+    expect(screen.queryByRole("menu")).toBeNull();
+    clickFile("a.txt");
+    await settle();
+    fireEvent.click(screen.getByRole("button", { name: "More" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Delete" }));
+    expect(screen.getByRole("dialog", { name: /^Delete/u })).toBeTruthy();
+    await goBack();
+    expect(screen.queryByRole("dialog")).toBeNull();
   });
 
   test("an admin can hand a file to another active person", async () => {
@@ -529,7 +575,8 @@ describe("changing a file", () => {
     const server = new FakeServer(files);
     await openFile(server, files[0]!);
     server.files = files.slice(1);
-    fireEvent.click(screen.getByRole("radio", { name: "Private" }));
+    panel();
+    fireEvent.click(screen.getByRole("radio", { name: "Only you" }));
     await settle();
     await settle();
     expect(viewer()).toBeNull();

@@ -73,7 +73,9 @@ describe("choosing files", () => {
     expect(pickedFiles()).toEqual(["b"]);
     clickFile("d");
     expect(pickedFiles()).toEqual(["b", "d"]);
-    expect(within(bar()!).getByRole("status").textContent).toBe("2 selected");
+    expect(within(bar()!).getByRole("status").textContent).toBe(
+      "2 files selected",
+    );
     expect(screen.queryByRole("dialog")).toBeNull();
     clickFile("b");
     clickFile("d");
@@ -159,32 +161,37 @@ describe("choosing files", () => {
 
   test("a phone has a button to start and stop choosing", async () => {
     await openConsole(new FakeServer(letters()));
-    fireEvent.click(screen.getByRole("button", { name: "Select" }));
+    fireEvent.click(screen.getByRole("button", { name: "View and filter" }));
+    fireEvent.click(screen.getByRole("button", { name: "Select files" }));
+    expect(within(bar()!).getByRole("status").textContent).toBe(
+      "Choose files selected",
+    );
     clickFile("a");
     expect(pickedFiles()).toEqual(["a"]);
     clickFile("a");
     // Nothing is chosen, but a tap still chooses.
     clickFile("c");
     expect(pickedFiles()).toEqual(["c"]);
-    fireEvent.click(screen.getByRole("button", { name: "Done" }));
+    await inBar("Clear selection");
     expect(pickedFiles()).toEqual([]);
+    expect(bar()).toBeNull();
   });
 
   test.each([
-    ["Images", "?kind=image"],
-    ["Private", "?visibility=private"],
+    ["Pictures", "?kind=image"],
+    ["Only you", "?visibility=private"],
     ["Folders only", "?archive=tar.gz"],
   ])(
     "a change of filter to %s lets go of files no longer shown",
     async (name, search) => {
       await openConsole(new FakeServer(letters()));
       clickFile("a", { metaKey: true });
-      const tab = screen.queryByRole("button", { name });
-      if (tab) fireEvent.click(tab);
-      else {
-        fireEvent.click(screen.getByRole("button", { name: "Filter" }));
-        await inMenu(name);
-      }
+      fireEvent.click(screen.getByRole("button", { name: "View and filter" }));
+      const panel = within(screen.getByRole("dialog"));
+      fireEvent.click(
+        panel.queryByRole("radio", { name }) ??
+          panel.getByRole("checkbox", { name }),
+      );
       await settle();
       expect(window.location.search).toBe(search);
       expect(bar()).toBeNull();
@@ -216,7 +223,9 @@ describe("choosing files", () => {
       vi.advanceTimersByTime(6_000);
       fireEvent.focus(window);
       await settle();
-      expect(within(bar()!).getByRole("status").textContent).toBe("1 selected");
+      expect(within(bar()!).getByRole("status").textContent).toBe(
+        "1 file selected",
+      );
     } finally {
       vi.useRealTimers();
     }
@@ -278,7 +287,7 @@ describe("the menu", () => {
     clickFile("a", { metaKey: true });
     clickFile("b");
     rightClick("a");
-    await inMenu("Download");
+    await inMenu("Download 2 files");
     expect(downloads).toEqual(
       server.files
         .slice(0, 2)
@@ -367,7 +376,9 @@ describe("changing many files", () => {
     await inBar("Access");
     const slow = server.hold("PATCH", () => true);
     await inMenu("Only you and admins");
-    expect(fileLink("a").textContent).toContain("Only you and admins");
+    expect(fileLink("a").getAttribute("aria-label")).toContain(
+      "Only you and admins",
+    );
     slow.release();
     await settle();
     expect(patches(server)).toEqual(
@@ -412,7 +423,7 @@ describe("changing many files", () => {
     await openConsole(server);
     fileLink("b").focus();
     key("Backspace");
-    expect(server.requests).toEqual([]);
+    expect(server.sent("DELETE")).toEqual([]);
     const dialog = screen.getByRole("dialog", { name: "Delete b?" });
     fireEvent.change(within(dialog).getByRole("textbox"), {
       target: { value: "b" },

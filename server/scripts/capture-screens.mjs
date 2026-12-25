@@ -15,6 +15,8 @@ import { fileURLToPath } from "node:url";
 
 import { chromium } from "@playwright/test";
 
+import { madeUpPicture } from "./made-up-pictures.mjs";
+
 const outDir = process.argv[2];
 if (!outDir) {
   console.error("usage: node scripts/capture-screens.mjs <output-dir>");
@@ -175,22 +177,34 @@ async function seed(cookie) {
       landscape,
       "coast-trip",
     ]),
-    ...Array.from({ length: 4 }, (_, index) => [
-      `screenshot-${index + 1}.png`,
-      "image/png",
-      portrait,
-      "phone-review",
-    ]),
+    ["portrait.png", "image/png", portrait],
     [
       "notes-from-the-very-long-planning-meeting-on-friday.txt",
       "text/plain",
       "Everything we agreed on.\n",
     ],
   ];
+  for (const [screen, tag] of [
+    ["phone", "tidewater-phone"],
+    ["report", "tidewater-redesign"],
+    ["places", "tidewater-redesign"],
+    ["today", "tidewater-redesign"],
+  ])
+    for (const age of ["before", "after"])
+      for (const look of ["light", "dark"])
+        files.push([
+          `${age}-${screen}-${look}.png`,
+          "image/png",
+          await madeUpPicture(screen, age, look),
+          tag,
+        ]);
   for (const [index, [name, type, body, tag]] of files.entries()) {
     const params = new URLSearchParams({
       name,
-      visibility: ["public", "public", "protected", "private"][index % 4],
+      // Everyone may open the pictures that are shown as a shared link.
+      visibility: tag?.startsWith("tidewater")
+        ? "public"
+        : ["public", "public", "protected", "private"][index % 4],
     });
     if (tag) params.set("tag", tag);
     const stored = await api(`/api/files?${params.toString()}`, {
@@ -222,6 +236,8 @@ function screens(ids, phone) {
   const dialog = (page) => page.getByRole("dialog").first().waitFor();
   const button = (page, name) =>
     page.getByRole("button", { name, exact: true }).first();
+  const comparison = (screen) =>
+    `/${ids[`after-${screen}-light.png`]}?before=${ids[`before-${screen}-light.png`]}`;
   return [
     ["sign-in", null, (page) => page.goto("/login?expired=1")],
     [
@@ -236,41 +252,70 @@ function screens(ids, phone) {
       },
     ],
     ["shared-picture", null, (page) => page.goto(`/${ids["coast-1.jpg"]}`)],
+    ["shared-comparison", null, (page) => page.goto(comparison("today"))],
+    ["shared-side-by-side", null, (page) => page.goto(comparison("report"))],
     ["shared-document", null, (page) => page.goto(`/${ids["runbook.md"]}`)],
     ["shared-song", null, (page) => page.goto(`/${ids["theme-song.mp3"]}`)],
     ["missing-link", null, (page) => page.goto("/zzzzzz9")],
     ["files", "admin", (page) => page.goto("/files")],
-    ["files-tag", "admin", (page) => page.goto("/files?tag=coast-trip")],
     [
-      "files-search",
+      "files-tag",
       "admin",
-      (page) => page.goto("/files?q=screenshot&visibility=public"),
+      (page) => page.goto("/files?tag=tidewater-redesign"),
     ],
+    ["tags", "admin", (page) => page.goto("/tags")],
+    ["files-search", "admin", (page) => page.goto("/files?q=tide")],
     ["files-none", "admin", (page) => page.goto("/files?q=nowhere")],
     [
       "files-selected",
       "admin",
       async (page) => {
-        await page.goto("/files?tag=coast-trip");
-        if (phone) await button(page, "Select").click();
-        for (const name of ["coast-7.jpg", "coast-6.jpg"])
-          await page
-            .getByRole("checkbox", { name: `Select ${name}` })
-            .click({ force: true });
+        await page.goto("/files?tag=tidewater-redesign");
+        if (phone) {
+          await button(page, "View and filter").tap();
+          await button(page, "Select files").tap();
+        }
+        const tiles = page.locator(".tile[data-set]");
+        for (const at of [0, 1])
+          if (phone) await tiles.nth(at).tap();
+          else await tiles.nth(at).click({ modifiers: ["ControlOrMeta"] });
       },
     ],
     [
-      phone ? "files-tags-drawer" : "files-list",
+      "files-filter",
       "admin",
       async (page) => {
         await page.goto("/files");
-        await button(page, phone ? "Menu" : "List").click();
+        await button(page, "View and filter").click();
       },
     ],
     [
-      "file-picture",
+      "files-list",
       "admin",
-      (page) => page.goto(`/files?sel=${ids["coast-3.jpg"]}`),
+      async (page) => {
+        await page.goto("/files");
+        await button(page, "View and filter").click();
+        await page.getByRole("radio", { name: "List" }).click();
+        await page.keyboard.press("Escape");
+      },
+    ],
+    [
+      "file-compared",
+      "admin",
+      (page) => page.goto(`/files?sel=${ids["after-today-light.png"]}`),
+    ],
+    [
+      "file-side-by-side",
+      "admin",
+      (page) => page.goto(`/files?sel=${ids["after-report-light.png"]}`),
+    ],
+    [
+      "file-details",
+      "admin",
+      async (page) => {
+        await page.goto(`/files?sel=${ids["coast-3.jpg"]}`);
+        await button(page, "Details").click();
+      },
     ],
     [
       "file-text",

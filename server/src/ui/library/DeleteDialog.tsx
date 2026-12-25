@@ -78,6 +78,7 @@ export function DeleteDialog({
           </label>
           <input
             id={field}
+            data-autofocus
             className="input"
             value={typed}
             autoComplete="off"

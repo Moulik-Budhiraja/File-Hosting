@@ -8,6 +8,7 @@ import {
   ensureUser,
   expectNoSidewaysScroll,
   fileItems,
+  inFilters,
   LEGACY_TOKEN,
   seedAggregateKeys,
   signInContext,
@@ -81,6 +82,7 @@ test.beforeAll(async ({ baseURL }) => {
 const PAGES: Array<[string, () => string, "signed in" | "anyone"]> = [
   ["sign in", () => "/login?expired=1", "anyone"],
   ["files", () => "/files", "signed in"],
+  ["tags", () => "/tags", "signed in"],
   [
     "filtered files",
     () => "/files?q=widths&visibility=public&scope=mine&archive=none",
@@ -126,7 +128,9 @@ test("the list layout and its longest rows fit at every width", async ({
 }) => {
   await signInContext(context, baseURL!, ADMIN.username, ADMIN.password);
   await page.goto("/files?tag=Widths+and+heights");
-  await page.getByRole("button", { name: "List", exact: true }).click();
+  await inFilters(page, (panel) =>
+    panel.getByRole("radio", { name: "List" }).click(),
+  );
   for (const width of WIDTHS) {
     await page.setViewportSize({ width, height: 844 });
     await page.reload();
@@ -148,7 +152,7 @@ async function smallTargets(page: Page): Promise<string[]> {
       if (!control.checkVisibility({ visibilityProperty: true })) continue;
       if (control.closest("[inert]") || control.matches(":disabled")) continue;
       // Links inside text are as tall as their line. Titles of batches only
-      // repeat what the drawer offers in full size.
+      // repeat what the tags page offers in full size.
       if (control.matches("p a, article a, h2 a")) continue;
       control.scrollIntoView({ block: "center" });
       const box = control.getBoundingClientRect();

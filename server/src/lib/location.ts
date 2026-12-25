@@ -27,6 +27,7 @@ let countedAt = 0;
 let unwritten: { href: string; above: boolean } | null = null;
 let timer: ReturnType<typeof setTimeout> | undefined;
 let steppedBack = false;
+let restoring: ReturnType<typeof setTimeout> | undefined;
 let listening = false;
 let owner: string | null = null;
 
@@ -66,11 +67,24 @@ export function claimHistory(identity: string): boolean {
   return wasOther;
 }
 
+// The page under an open file stays where it is, and may move to another file
+// meanwhile. Coming back to it must not put it where it was before.
+const RESTORED_MS = 400;
+
+function restoreScroll(mode: ScrollRestoration): void {
+  clearTimeout(restoring);
+  window.history.scrollRestoration = mode;
+}
+
 function onPopState(event: PopStateEvent): void {
   event.stopImmediatePropagation();
   unwritten = null;
   clearTimeout(timer);
   steppedBack = true;
+  // From here on, leaving this entry is an ordinary step again. The browser
+  // reads this only once the step it is making now is over.
+  clearTimeout(restoring);
+  restoring = setTimeout(() => restoreScroll("auto"), RESTORED_MS);
   if (isSomeoneElses()) change("replaceState", window.location.pathname, false);
   emit();
 }
@@ -131,7 +145,14 @@ export function navigate(
   {
     replace = false,
     above = false,
-  }: { replace?: boolean; above?: boolean } = {},
+    overPage = false,
+  }: {
+    replace?: boolean;
+    /** Leaving it goes back to the entry before, see goUp. */
+    above?: boolean;
+    /** The page before it stays on screen underneath. */
+    overPage?: boolean;
+  } = {},
 ): void {
   if (href === currentHref()) return;
   steppedBack = false;
@@ -147,6 +168,7 @@ export function navigate(
   } else {
     write();
     spend();
+    restoreScroll(overPage ? "manual" : "auto");
     try {
       change("pushState", href, above);
     } catch {
@@ -166,6 +188,9 @@ export function goUp(href: string): void {
   write();
   window.history.back();
 }
+
+/** Whether this entry was opened over the one before it. */
+export const isOpenedAbove = isAbove;
 
 /** True when Back or Forward led here, so the browser restores the scroll. */
 export function cameByHistory(): boolean {

@@ -195,9 +195,7 @@ function BarList({
           aria-expanded={all}
           onClick={() => setAll(!all)}
         >
-          {all
-            ? "Show fewer"
-            : `Show all ${rows.length.toLocaleString("en-US")}`}
+          {all ? "Show fewer" : "Show all"}
         </button>
       ) : null}
     </section>
@@ -264,10 +262,12 @@ export function Storage() {
     );
 
   const { storage, config } = info;
-  const used =
+  const shareOf = (bytes: number) =>
     storage.volume_total_bytes > 0
-      ? Math.min(1, storage.volume_used_bytes / storage.volume_total_bytes)
+      ? Math.min(1, bytes / storage.volume_total_bytes)
       : 0;
+  const used = shareOf(storage.volume_used_bytes);
+  const ours = Math.min(used, shareOf(storage.object_bytes));
   const facts = [
     [
       "Largest upload allowed",
@@ -275,7 +275,10 @@ export function Storage() {
         ? formatSize(config.max_upload_bytes)
         : "No limit",
     ],
-    ["Always kept free", formatSize(config.min_free_bytes)],
+    // Less than this is not a reserve anyone set on purpose.
+    ...(config.min_free_bytes >= 1024 ** 2
+      ? [["Always kept free", formatSize(config.min_free_bytes)] as const]
+      : []),
     [
       "Database",
       info.database.db_bytes === null
@@ -303,8 +306,16 @@ export function Storage() {
           role="img"
           aria-label={`${Math.round(used * 100)}% used`}
         >
-          <span style={{ width: `${used * 100}%` }} />
+          <span data-part="files" style={{ width: `${ours * 100}%` }} />
+          <span
+            data-part="other"
+            style={{ width: `${(used - ours) * 100}%` }}
+          />
         </div>
+        <ul className="space-legend">
+          <li data-part="files">Files here</li>
+          <li data-part="other">Everything else on the server</li>
+        </ul>
         <SpaceWarning free={storage.free_bytes} floor={config.min_free_bytes} />
       </section>
 
@@ -346,17 +357,20 @@ export function Storage() {
         </section>
       ) : null}
 
-      <section aria-label="Server">
-        <h2>Server</h2>
-        <dl className="fact-list">
-          {facts.map(([label, value]) => (
-            <div key={label} className="fact">
-              <dt>{label}</dt>
-              <dd>{value}</dd>
-            </div>
-          ))}
-        </dl>
-      </section>
+      {/* Sizes that arrive later would push this down under someone reading. */}
+      {files.data || files.error ? (
+        <section aria-label="Server">
+          <h2>Server</h2>
+          <dl className="fact-list">
+            {facts.map(([label, value]) => (
+              <div key={label} className="fact">
+                <dt>{label}</dt>
+                <dd>{value}</dd>
+              </div>
+            ))}
+          </dl>
+        </section>
+      ) : null}
 
       {failed ? (
         <StaleToast onRetry={refresh}>

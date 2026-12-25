@@ -1,4 +1,4 @@
-import { expect, test, type Locator, type Page } from "@playwright/test";
+import { expect, test, type Locator } from "@playwright/test";
 
 import {
   accountLink,
@@ -8,6 +8,7 @@ import {
   fileLink,
   fileRecord,
   librarySearch,
+  mainLink,
   seedLibrary,
   signInContext,
   viewer,
@@ -55,57 +56,24 @@ async function swipe(target: Locator, across: number): Promise<void> {
   });
 }
 
-const drawer = (page: Page) => page.getByRole("navigation", { name: "Files" });
-
-test("the drawer lists tags, leads to one and gets out of the way", async ({
-  page,
-}) => {
-  await expect(drawer(page)).toBeHidden();
-  await page.getByRole("button", { name: "Menu" }).tap();
-  await expect(drawer(page)).toBeInViewport();
-  await expectNoSidewaysScroll(page, "the open drawer");
-  await drawer(page)
-    .getByRole("link", { name: /^Pocket/ })
-    .tap();
-  await expect(page.getByRole("heading", { level: 1 })).toHaveText("Pocket");
-  await expect(drawer(page)).toBeHidden();
+test("tags and settings are one tap away", async ({ page }) => {
+  const title = page.getByRole("heading", { level: 1 });
+  await mainLink(page, "Tags").tap();
+  await expect(title).toHaveText("Tags");
+  await expectNoSidewaysScroll(page, "the tags");
+  await page.getByRole("link", { name: "Pocket, 2 files" }).tap();
+  await expect(title).toHaveText("Pocket");
   await expect(fileItems(page)).toHaveCount(2);
 
-  // A tap beside it and Escape close it without going anywhere.
-  await page.getByRole("button", { name: "Menu" }).tap();
-  await expect(drawer(page)).toBeInViewport();
-  await page.touchscreen.tap(375, 500);
-  await expect(drawer(page)).toBeHidden();
-  await page.getByRole("button", { name: "Menu" }).tap();
-  await expect(drawer(page)).toBeInViewport();
-  await page.keyboard.press("Escape");
-  await expect(drawer(page)).toBeHidden();
-  await expect(page.getByRole("heading", { level: 1 })).toHaveText("Pocket");
-
-  // With many tags, a few letters find the one that is wanted.
-  await page.getByRole("button", { name: "Menu" }).tap();
-  await drawer(page).getByLabel("Find a tag").fill("pock");
-  await expect(
-    drawer(page).getByRole("link", { name: /^Pocket/ }),
-  ).toBeVisible();
-  await drawer(page).getByLabel("Find a tag").fill("no such tag");
-  await expect(drawer(page).getByRole("link", { name: /^Pocket/ })).toHaveCount(
-    0,
-  );
-  await page.touchscreen.tap(375, 500);
-  await expect(drawer(page)).toBeHidden();
-
-  // It also leads to the settings, which have a drawer of their own.
-  await page.getByRole("button", { name: "Menu" }).tap();
   await accountLink(page).tap();
-  await expect(page.getByRole("heading", { level: 1 })).toHaveText("Account");
+  await expect(title).toHaveText("Account");
   const settings = page.getByRole("navigation", { name: "Settings" });
-  if (!(await settings.isVisible()))
-    await page.getByRole("button", { name: "Menu" }).tap();
   await expect(settings).toBeInViewport();
   await settings.getByRole("link", { name: "API keys" }).tap();
-  await expect(page.getByRole("heading", { level: 1 })).toHaveText("API keys");
-  await expect(settings).toBeHidden();
+  await expect(title).toHaveText("API keys");
+  // Back to the tag that was open.
+  await mainLink(page, "Files").tap();
+  await expect(title).toHaveText("Pocket");
 });
 
 test("a tap anywhere on a tile opens the file", async ({ page }) => {
@@ -130,13 +98,17 @@ test("a tap anywhere on a tile opens the file", async ({ page }) => {
   }
 });
 
-test("Select turns taps into picks until Done", async ({ page, baseURL }) => {
-  await page.getByRole("button", { name: "Select", exact: true }).tap();
+test("choosing files turns taps into picks until it is closed", async ({
+  page,
+  baseURL,
+}) => {
+  await page.getByRole("button", { name: "View and filter" }).tap();
+  await page.getByRole("button", { name: "Select files" }).tap();
   await fileLink(page, "pocket-1.txt").tap();
   await fileLink(page, "pocket-2.txt").tap();
   await expect(page.getByRole("dialog")).toHaveCount(0);
   const bar = page.getByRole("toolbar", { name: "Selected files" });
-  await expect(bar.getByRole("status")).toHaveText("2 selected");
+  await expect(bar.getByRole("status")).toHaveText("2 files selected");
   await expect(bar).toBeInViewport({ ratio: 1 });
   for (const button of await bar.getByRole("button").all()) {
     if (!(await button.isVisible())) continue;
@@ -159,7 +131,7 @@ test("Select turns taps into picks until Done", async ({ page, baseURL }) => {
     })
     .toEqual(["protected", "protected", "public"]);
 
-  await page.getByRole("button", { name: "Done", exact: true }).tap();
+  await bar.getByRole("button", { name: "Clear selection" }).tap();
   await expect(bar).toHaveCount(0);
   await fileLink(page, "pocket-1.txt").tap();
   await expect(viewer(page, "pocket-1.txt")).toBeVisible();
@@ -204,6 +176,67 @@ test("an opened file fills the screen, swipes to its neighbours and closes with 
   await expect(fileItem(page, "pocket-2.txt")).toBeInViewport();
 });
 
+test("a tap beside a sheet closes it, and touches nothing under it", async ({
+  page,
+}) => {
+  const panel = page.getByRole("dialog", { name: "View and filter" });
+  await page.getByRole("button", { name: "View and filter" }).tap();
+  await expect(panel).toBeInViewport();
+  const tile = (await fileItem(page, "pocket-1.txt").boundingBox())!;
+  const beside = [tile.x + tile.width / 2, tile.y + tile.height / 2] as const;
+  await page.touchscreen.tap(...beside);
+  await expect(panel).toHaveCount(0);
+  await expect(page).toHaveURL(/\/files$/u);
+
+  await fileLink(page, "pocket-1.txt").tap();
+  await expect(viewer(page, "pocket-1.txt")).toBeVisible();
+  const facts = page.getByRole("region", { name: "File details" });
+  await page.getByRole("button", { name: "Details" }).tap();
+  await expect(facts).toBeInViewport();
+  await page.touchscreen.tap(195, 90);
+  await expect(facts).toHaveCount(0);
+  await page.getByRole("button", { name: "Details" }).tap();
+  await page.getByRole("button", { name: "Close details" }).tap();
+  await expect(facts).toHaveCount(0);
+  await expect(viewer(page, "pocket-1.txt")).toBeVisible();
+});
+
+test("held sideways, an open file gets the height there is", async ({
+  page,
+}) => {
+  await fileLink(page, "pocket-1.txt").tap();
+  for (const [width, height, least] of [
+    [734, 343, 0.7],
+    [844, 390, 0.7],
+    [320, 256, 0.45],
+  ] as const) {
+    await page.setViewportSize({ width, height });
+    const label = `${width}x${height}`;
+    const text = (await page.getByText("First page").boundingBox())!;
+    const stage = (await page.locator(".stage").boundingBox())!;
+    expect(stage.height / height, label).toBeGreaterThan(least);
+    expect(text.y, label).toBeLessThan(height);
+    for (const name of ["Close", "Details", "More", "Copy link"])
+      await expect(
+        page.getByRole("dialog").getByRole("button", { name, exact: true }),
+        `${name} at ${label}`,
+      ).toBeInViewport({ ratio: 1 });
+  }
+});
+
+test("a search can be narrowed without leaving it", async ({ page }) => {
+  await page.getByRole("button", { name: "Search", exact: true }).tap();
+  await librarySearch(page).fill("pocket");
+  await page.getByRole("button", { name: "View and filter" }).tap();
+  await page
+    .getByRole("radiogroup", { name: "Kind" })
+    .getByRole("radio", { name: "Videos" })
+    .tap();
+  await page.touchscreen.tap(195, 60);
+  await expect(page).toHaveURL(/q=pocket&kind=video$/u);
+  await expect(page.getByText("No files match")).toBeVisible();
+});
+
 test("search and upload are one tap away", async ({ page }) => {
   await expect(librarySearch(page)).toBeHidden();
   await page.getByRole("button", { name: "Search", exact: true }).tap();
@@ -219,6 +252,8 @@ test("search and upload are one tap away", async ({ page }) => {
   await expectNoSidewaysScroll(page, "the open search");
   await page.getByRole("button", { name: "Clear search" }).tap();
   await expect(fileItems(page)).toHaveCount(3);
+  await page.getByRole("button", { name: "Close search" }).tap();
+  await expect(librarySearch(page)).toBeHidden();
 
   const chooser = page.waitForEvent("filechooser");
   await page.getByRole("button", { name: "Upload", exact: true }).tap();

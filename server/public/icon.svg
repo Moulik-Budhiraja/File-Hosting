@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 28 28">
+  <style>
+    .ink { fill: #18181b }
+    .blue { fill: #2f6fed }
+    @media (prefers-color-scheme: dark) {
+      .ink { fill: #f5f5f6 }
+      .blue { fill: #3b82f6 }
+    }
+  </style>
+  <path class="ink" d="M14 0H8a8 8 0 0 0-8 8v12a8 8 0 0 0 8 8h6z" />
+  <path class="blue" d="M14 0h6a8 8 0 0 1 8 8v12a8 8 0 0 1-8 8h-6z" />
+</svg>

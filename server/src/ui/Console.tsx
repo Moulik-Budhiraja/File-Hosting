@@ -20,10 +20,12 @@ import { ClockContext } from "@/lib/clock-context";
 import {
   LAYOUT_COOKIE,
   TIME_ZONE_COOKIE,
+  WIDTH_COOKIE,
   type ConsoleData,
 } from "@/lib/console-data";
 import { changesAreUnsaved, LibraryStore } from "@/lib/library-store";
 import {
+  cameByHistory,
   currentHref,
   InitialHrefContext,
   page,
@@ -37,11 +39,12 @@ import { clickWasHeard } from "@/lib/early-click";
 
 import {
   AdminGate,
-  SettingsSide,
-  SideContext,
+  SETTINGS,
+  SettingsFrame,
   type SettingsSection,
 } from "./ConsoleShell";
 import { Library, type LibraryLayout } from "./library/Library";
+import { TopBar } from "./TopBar";
 
 const loadAccount = () => import("./AccountSecurity");
 const loadKeys = () => import("./ApiKeys");
@@ -55,18 +58,35 @@ const Storage = dynamic(() => loadStorage().then((m) => m.Storage));
 
 const YEAR_SECONDS = 365 * 24 * 60 * 60;
 
+const setCookie = (name: string, value: string, path: string, age: number) => {
+  document.cookie = `${name}=${encodeURIComponent(value)}; Path=${path}; Max-Age=${age}; SameSite=Lax`;
+};
+
+/** For the pages that are laid out by it, and not for the pictures on them. A
+ * browser asks about a picture it kept again once any of its cookies change. */
 function remember(name: string, value: string): void {
-  document.cookie = `${name}=${encodeURIComponent(value)}; Path=/; Max-Age=${YEAR_SECONDS}; SameSite=Lax`;
+  setCookie(name, "", "/", 0);
+  for (const path of ["/files", "/tags"])
+    setCookie(name, value, path, YEAR_SECONDS);
 }
 
-function sectionOf(path: string): SettingsSection | "files" {
+function sectionOf(path: string): SettingsSection | "files" | "tags" {
   const name = path.slice(1);
-  return name === "account" ||
+  return name === "tags" ||
+    name === "account" ||
     name === "keys" ||
     name === "users" ||
     name === "system"
     ? name
     : "files";
+}
+
+/** The list at an address, whichever file is open over it. */
+function listOf(href: string): string {
+  const { path, params } = splitHref(href);
+  const others = new URLSearchParams(params);
+  others.delete("sel");
+  return `${path}?${others.toString()}`;
 }
 
 /** Dates start in the zone the server used, then move to the browser's own. */
@@ -78,7 +98,8 @@ function useClock(data: ConsoleData): Clock {
   useEffect(() => {
     const settle = () => {
       const { timeZone } = Intl.DateTimeFormat().resolvedOptions();
-      if (timeZone !== data.timeZone) remember(TIME_ZONE_COOKIE, timeZone);
+      if (timeZone !== data.timeZone)
+        setCookie(TIME_ZONE_COOKIE, timeZone, "/", YEAR_SECONDS);
       setClock((current) =>
         current.timeZone === timeZone &&
         new Date(current.now).toDateString() === new Date().toDateString()
@@ -103,7 +124,8 @@ function Workspace({
   const { user, role } = useAuth();
   const { path } = splitHref(useHref());
   const section = sectionOf(path);
-  const inFiles = section === "files";
+  const place = section === "files" || section === "tags" ? section : null;
+  const inLibrary = place !== null;
   const clock = useClock(data);
   const [cache] = useState(
     () =>
@@ -115,42 +137,47 @@ function Workspace({
         loadedAt,
       ),
   );
-  const [store] = useState(() => new LibraryStore(cache, user));
+  const [store] = useState(() => new LibraryStore(cache, user, data.origin));
   const [layout, setLayout] = useState<LibraryLayout>(data.layout);
-  const [sideOpen, setSideOpen] = useState(false);
-  const sideOpener = useRef<HTMLElement | null>(null);
-  const openSide = useCallback(() => {
-    // Read now, because the page behind is about to lose its focus.
-    sideOpener.current = document.activeElement as HTMLElement | null;
-    setSideOpen(true);
+  const widthKept = useRef(data.width);
+  const keepWidth = useCallback((width: number) => {
+    if (width === widthKept.current) return;
+    widthKept.current = width;
+    remember(WIDTH_COOKIE, String(width));
   }, []);
-  useEffect(() => {
-    if (!sideOpen) return;
-    return () => sideOpener.current?.focus({ preventScroll: true });
-  }, [sideOpen]);
-  const closeSide = useCallback(() => setSideOpen(false), []);
 
   // The library stays mounted behind settings, so going back is instant and
   // lands on the same spot.
-  const [visited, setVisited] = useState(inFiles);
-  if (inFiles && !visited) setVisited(true);
-  const filesHref = useRef("/files");
-  const filesScroll = useRef(0);
+  const [visited, setVisited] = useState(inLibrary);
+  if (inLibrary && !visited) setVisited(true);
   const href = useHref();
-  if (inFiles) filesHref.current = href;
+  const filesHref = useRef("/files");
+  if (section === "files") filesHref.current = href;
+  const lastPlace = useRef<"files" | "tags">("files");
+  if (place) lastPlace.current = place;
+  const list = listOf(href);
+  const scrolls = useRef(new Map<string, number>());
   useEffect(() => {
-    if (!inFiles) return;
-    const record = () => {
-      filesScroll.current = window.scrollY;
-    };
+    if (!inLibrary) return;
+    const record = () => void scrolls.current.set(list, window.scrollY);
     window.addEventListener("scroll", record, { passive: true });
     return () => window.removeEventListener("scroll", record);
-  }, [inFiles]);
-  const settled = useRef(false);
+  }, [inLibrary, list]);
+  const cameFrom = useRef<typeof section | null>(null);
   useLayoutEffect(() => {
-    if (settled.current) window.scrollTo(0, inFiles ? filesScroll.current : 0);
-    settled.current = true;
-  }, [inFiles, section]);
+    const last = cameFrom.current;
+    cameFrom.current = section;
+    if (last === null || last === section) return;
+    // Back to where it was left, except when a new list was just opened.
+    const returns = cameByHistory() || (last !== "files" && last !== "tags");
+    window.scrollTo(0, returns ? (scrolls.current.get(list) ?? 0) : 0);
+    // Only for another page. Lists on the same one see to it themselves.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [section]);
+  useEffect(() => {
+    const name = SETTINGS.find(({ key }) => key === section)?.label;
+    if (name) document.title = name;
+  }, [section]);
 
   useEffect(() => {
     store.open();
@@ -194,50 +221,44 @@ function Workspace({
 
   return (
     <ResponseCacheContext.Provider value={cache}>
-      <SideContext.Provider value={openSide}>
-        <div
-          className="console"
-          onClickCapture={(event) => clickWasHeard(event.nativeEvent)}
-        >
-          {visited ? (
-            <Library
-              active={inFiles}
-              store={store}
-              clock={clock}
-              layout={layout}
-              onLayout={(next) => {
-                remember(LAYOUT_COOKIE, next);
-                setLayout(next);
-              }}
-              sideOpen={sideOpen && inFiles}
-              onSideClose={closeSide}
-            />
-          ) : null}
-          {inFiles ? null : (
-            <>
-              <SettingsSide
-                active={section}
-                filesHref={filesHref.current}
-                open={sideOpen}
-                onClose={closeSide}
-              />
-              <main className="main" inert={sideOpen}>
-                <ClockContext.Provider value={clock}>
-                  {section === "account" ? (
-                    <Account />
-                  ) : section === "keys" ? (
-                    <Keys />
-                  ) : (
-                    <AdminGate>
-                      {section === "users" ? <People /> : <Storage />}
-                    </AdminGate>
-                  )}
-                </ClockContext.Provider>
-              </main>
-            </>
-          )}
-        </div>
-      </SideContext.Provider>
+      <div
+        className="console"
+        onClickCapture={(event) => clickWasHeard(event.nativeEvent)}
+      >
+        {visited ? (
+          <Library
+            active={inLibrary}
+            place={lastPlace.current}
+            store={store}
+            clock={clock}
+            layout={layout}
+            onLayout={(next) => {
+              remember(LAYOUT_COOKIE, next);
+              setLayout(next);
+            }}
+            width={data.width}
+            onWidth={keepWidth}
+          />
+        ) : null}
+        {place ? null : (
+          <>
+            <TopBar place="settings" filesHref={filesHref.current} />
+            <SettingsFrame active={section as SettingsSection}>
+              <ClockContext.Provider value={clock}>
+                {section === "account" ? (
+                  <Account />
+                ) : section === "keys" ? (
+                  <Keys />
+                ) : (
+                  <AdminGate>
+                    {section === "users" ? <People /> : <Storage />}
+                  </AdminGate>
+                )}
+              </ClockContext.Provider>
+            </SettingsFrame>
+          </>
+        )}
+      </div>
     </ResponseCacheContext.Provider>
   );
 }

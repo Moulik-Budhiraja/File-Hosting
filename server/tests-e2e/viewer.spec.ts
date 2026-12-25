@@ -3,11 +3,13 @@ import sharp from "sharp";
 
 import {
   ADMIN,
+  details,
   ensureUser,
   expectFilesOf,
   fileItem,
   fileLink,
   fileRecord,
+  mainLink,
   seedLibrary,
   selected,
   signInContext,
@@ -118,10 +120,7 @@ test("once a file is closed, Back leaves the library instead of opening it again
 }) => {
   await signInContext(context, baseURL!, reader.username, reader.password);
   await page.goto("/account");
-  await page
-    .getByRole("navigation", { name: "Settings" })
-    .getByRole("link", { name: "Files" })
-    .click();
+  await mainLink(page, "Files").click();
   await fileLink(page, "notes-three.txt").click();
   await page.getByRole("button", { name: "Next file" }).click();
   await expect(viewer(page, "notes-two.txt")).toBeVisible();
@@ -159,7 +158,7 @@ test("a link to a file opens it over the library, before any script has run", as
   // The text is fetched by the script, so from here on keys are heard.
   await expect(page.getByText("Written in notes-one.txt")).toBeVisible();
   await page.keyboard.press("Escape");
-  await expect(page.getByRole("heading", { name: "My files" })).toBeVisible();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
   await expect(fileItem(page, "notes-two.txt")).toBeVisible();
 });
 
@@ -241,7 +240,7 @@ test("a picture shows at once, zooms to its own pixels, and Escape leaves one st
   await page.goto(`/files?sel=${id}`);
   const image = page.getByRole("img", { name: "blue-field.png" });
   await expect(image).toBeVisible();
-  await expect(page.getByText("1600 × 900")).toBeVisible();
+  await expect((await details(page)).getByText("1600 × 900")).toBeVisible();
   const fitted = (await image.boundingBox())!;
   expect(fitted.width / fitted.height).toBeCloseTo(16 / 9, 1);
 
@@ -264,6 +263,7 @@ test("someone else's file can be opened but not changed", async ({
   await signInContext(context, baseURL!, guest.username, guest.password);
   await page.goto(`/files?scope=all&sel=${ids["notes-one.txt"]}`);
   const opened = viewer(page, "notes-one.txt");
+  await details(page);
   await expect(opened.getByText("Anyone with the link")).toBeVisible();
   // Members never see who another account is, not even part of its id.
   await expect(opened.getByText("another user")).toBeVisible();
@@ -298,6 +298,7 @@ test("an admin hands a file to another account", async ({
   await signInContext(context, baseURL!, ADMIN.username, ADMIN.password);
   await page.goto(`/files?sel=${handed["handed-over.txt"]}`);
   const opened = viewer(page, "handed-over.txt");
+  await details(page);
   await expect(opened.getByText("viewer-giver")).toBeVisible();
   await opened.getByRole("button", { name: "More" }).click();
   await page.getByRole("menuitem", { name: "Owner" }).click();

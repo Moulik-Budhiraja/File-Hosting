@@ -1,6 +1,12 @@
 import { expect, test, type Locator } from "@playwright/test";
 
-import { accountLink, ADMIN, signInContext } from "./helpers";
+import {
+  accountLink,
+  ADMIN,
+  ensureUser,
+  mainLink,
+  signInContext,
+} from "./helpers";
 
 // Forced colours take every fill away, so what is current has to stay
 // recognisable by its outline and underline alone.
@@ -36,17 +42,16 @@ test("forced colours keep the current page, the chosen filter and the focus visi
   expect(
     await page.evaluate(() => matchMedia("(forced-colors: active)").matches),
   ).toBe(true);
-  const files = page.getByRole("navigation", { name: "Files" });
+  await expectMarked(mainLink(page, "Files"), mainLink(page, "Tags"));
+  await page.getByRole("button", { name: "View and filter" }).click();
+  const kinds = page.getByRole("radiogroup", { name: "Kind" });
   await expectMarked(
-    files.getByRole("link", { name: /^All files/ }),
-    accountLink(page),
-  );
-  const kinds = page.getByRole("group", { name: "Kind of file" });
-  await expectMarked(
-    kinds.getByRole("button", { name: "All" }),
-    kinds.getByRole("button", { name: "Images" }),
+    kinds.getByRole("radio", { name: "All" }),
+    kinds.getByRole("radio", { name: "Pictures" }),
   );
 
+  // The people page only offers a filter once there is someone to filter out.
+  await ensureUser(baseURL!, "forced-colors-member", "member");
   await page.goto("/users");
   const settings = page.getByRole("navigation", { name: "Settings" });
   await expectMarked(
@@ -68,17 +73,20 @@ test("keyboard focus is outlined twice as thick, on the current page as well", a
   await signInContext(context, baseURL!, ADMIN.username, ADMIN.password);
   await page.emulateMedia({ forcedColors: "active" });
   await page.goto("/files");
-  const files = page.getByRole("navigation", { name: "Files" });
-  const kinds = page.getByRole("group", { name: "Kind of file" });
+  const kinds = page.getByRole("radiogroup", { name: "Kind" });
   // Focus set by a script only shows once the keyboard has been used.
   await page.keyboard.press("Tab");
   for (const [label, control] of [
     ["another page", accountLink(page)],
     ["the search box", page.getByRole("searchbox")],
-    ["another kind", kinds.getByRole("button", { name: "Images" })],
-    ["the current page", files.getByRole("link", { name: /^All files/ })],
-    ["the chosen kind", kinds.getByRole("button", { name: "All" })],
+    ["the current page", mainLink(page, "Files")],
+    ["another kind", kinds.getByRole("radio", { name: "Pictures" })],
+    ["the chosen kind", kinds.getByRole("radio", { name: "All" })],
   ] as const) {
+    if (label === "another kind")
+      await page
+        .getByRole("button", { name: "View and filter" })
+        .press("Enter");
     await control.focus();
     const { outlineStyle, outlineWidth } = await control.evaluate((element) => {
       const style = getComputedStyle(element);

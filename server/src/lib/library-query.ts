@@ -137,10 +137,13 @@ function patternTest(pattern: string): (name: string) => boolean {
   return (name) => expression.test(name);
 }
 
-/** The same test the server applies, for filtering files already loaded. */
+/** The same test the server applies, for filtering files already loaded. A file
+ * can also be found by another name it goes by, which the server knows none
+ * of. */
 export function matcher(
   query: LibraryQuery,
   userId: string,
+  aliasOf: (file: FileMetadata) => string = () => "",
 ): (file: FileMetadata) => boolean {
   const q = query.q.trim();
   const fits = isPattern(q) ? patternTest(q) : null;
@@ -160,7 +163,8 @@ export function matcher(
     if (fits) return fits(file.name);
     return (
       plainSpaces(file.name).toLocaleLowerCase("en-US").includes(needle) ||
-      file.tags.some((value) => tagMatches(value).includes(needle))
+      file.tags.some((value) => tagMatches(value).includes(needle)) ||
+      aliasOf(file).includes(needle)
     );
   };
 }

@@ -17,11 +17,12 @@ import {
   sam,
 } from "@/testing/fake-server";
 import { splitHref } from "@/lib/location";
-import { loadConsole, type ConsoleSection } from "./load";
+import { loadConsole, titleOf, type ConsoleSection } from "./load";
 
 const site = vi.hoisted(() => ({
   answer: null as unknown as (request: Request) => Promise<Response>,
   cookies: {} as Record<string, string>,
+  agent: "",
 }));
 
 // The route handlers have their own tests. Here they only need to be asked.
@@ -32,6 +33,7 @@ vi.mock("@/app/api/auth/me/route", route);
 vi.mock("@/app/api/files/route", route);
 vi.mock("@/app/api/files/[id]/route", route);
 vi.mock("@/app/api/api-keys/route", route);
+vi.mock("@/app/api/library/route", route);
 vi.mock("@/app/api/system/route", route);
 vi.mock("@/app/api/tags/route", route);
 vi.mock("@/app/api/users/route", route);
@@ -43,7 +45,8 @@ vi.mock("next/headers", () => ({
     get: (name: string) =>
       name in site.cookies ? { value: site.cookies[name] } : undefined,
   }),
-  headers: async () => new Headers({ cookie: "session=abc" }),
+  headers: async () =>
+    new Headers({ cookie: "session=abc", "user-agent": site.agent }),
 }));
 
 let server: FakeServer;
@@ -66,6 +69,7 @@ function start(viewer: PublicUser | null) {
   );
   seen = [];
   site.cookies = {};
+  site.agent = "";
   site.answer = (request) => {
     const url = request.url.replace("https://files.test", "");
     seen.push({ url, cookie: request.headers.get("cookie") });
@@ -100,9 +104,26 @@ describe("a page comes with everything it needs", () => {
     start(role === "admin" ? ada : sam);
     const data = await load(href);
     server.requests.length = 0;
+    const rest = server.hold("GET", "/api/library");
     await openConsole(server, href, data);
     expect(shownFiles()).toEqual(names);
-    expect(server.requests.map((each) => each.url)).toEqual([]);
+    // The other files, for everything that is opened after this.
+    expect(server.requests.map((each) => each.url)).toEqual(["/api/library"]);
+    rest.release();
+    await settle();
+    expect(shownFiles()).toEqual(names);
+  });
+
+  test("the tab is named after what the address opens", async () => {
+    start(ada);
+    const [first] = server.files;
+    expect(titleOf(await load("/files"))).toBe("Files");
+    expect(titleOf(await load("/files?tag=bcu"))).toBe("bcu");
+    expect(titleOf(await load(`/files?tag=bcu&sel=${first!.id}`))).toBe(
+      first!.name,
+    );
+    // Without saying anything about one that is not theirs to see.
+    expect(titleOf(await load("/files?sel=Nothing"))).toBe("Files");
   });
 
   test("a link to one file brings that file", async () => {
@@ -113,14 +134,13 @@ describe("a page comes with everything it needs", () => {
     await openConsole(server, href, data);
     expect(document.querySelector('[role="dialog"]')?.ariaLabel).toBe("b.png");
     // Only the picture's own size is still looked up.
-    expect(
-      server.requests.filter(
-        (each) => !each.path.endsWith(server.files[1]!.id),
-      ),
-    ).toEqual([]);
+    expect(server.requests.map((each) => each.path).sort()).toEqual([
+      `/api/files/${server.files[1]!.id}`,
+      "/api/library",
+    ]);
   });
 
-  test.each(["/keys", "/keys?scope=mine", "/users"])(
+  test.each(["/keys", "/keys?scope=mine", "/users", "/tags"])(
     "%s asks for nothing again",
     async (href) => {
       start(ada);
@@ -169,6 +189,29 @@ test("no session is known at once, any other trouble is left to the browser", as
   site.answer = () => Promise.reject(new Error("no database"));
   expect(await load("/files")).toMatchObject({ signedOut: false, me: null });
 });
+
+test("links are made with the address the site is served at", async () => {
+  start(ada);
+  expect((await load("/files")).origin).toBe("https://files.test");
+});
+
+test.each([
+  ["1720", "", 1720],
+  [undefined, "Mozilla/5.0 (Macintosh)", 1392],
+  [undefined, "Mozilla/5.0 (iPhone) Mobile/15E148 Safari", 366],
+  // Anything that is no width a page could have is ignored.
+  ["1e9", "", 1392],
+  ["-5", "", 1392],
+  ["<script>", "", 1392],
+])(
+  "a last width of %s in the cookie and the browser %j mean %i",
+  async (cookie, agent, width) => {
+    start(ada);
+    site.agent = agent;
+    if (cookie) site.cookies.fs_width = cookie;
+    expect((await load("/files")).width).toBe(width);
+  },
+);
 
 test("a made-up file id is not looked up", async () => {
   start(ada);

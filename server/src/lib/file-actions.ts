@@ -1,5 +1,7 @@
 import { apiFetch, isApiError } from "@/lib/api";
+import { kindOf } from "@/lib/library-query";
 import type { LibraryStore } from "@/lib/library-store";
+import { hasBoth, type FileSet } from "@/lib/sets";
 import type { FileMetadata, Visibility } from "@/lib/types";
 
 function sentence(message: string): string {
@@ -205,4 +207,42 @@ export async function deleteFiles(
     left.map((file) => store.send(() => deleteOne(store, file))),
   );
   return outcome(results, "deleted");
+}
+
+/** Opens both pictures with a line between them. It names the two itself, so
+ * it shows nobody a file they weren't given. */
+export function comparisonLink(pair: {
+  before: FileMetadata;
+  after: FileMetadata;
+}): string {
+  return `${pair.after.preview_url}?before=${pair.before.id}`;
+}
+
+/** A table for a pull request: before beside after, light above dark. */
+export function toMarkdown(set: FileSet): string {
+  const cell = (file: FileMetadata | undefined) => {
+    if (!file) return "";
+    const name = file.name.replace(/[[\]|\\]/gu, "\\$&");
+    return kindOf(file.mime_type) === "image"
+      ? `[![${name}](${file.raw_url})](${file.preview_url})`
+      : `[${name}](${file.preview_url})`;
+  };
+  const line = (cells: string[]) => `| ${cells.join(" | ")} |`;
+  if (!hasBoth(set, "ages")) {
+    const { light, dark } = set.after.light ? set.after : set.before;
+    return [
+      line(["Light", "Dark"]),
+      line(["---", "---"]),
+      line([cell(light), cell(dark)]),
+    ].join("\n");
+  }
+  return [
+    line(["Before", "After"]),
+    line(["---", "---"]),
+    ...(["light", "dark"] as const).flatMap((look) =>
+      set.before[look] || set.after[look]
+        ? line([cell(set.before[look]), cell(set.after[look])])
+        : [],
+    ),
+  ].join("\n");
 }

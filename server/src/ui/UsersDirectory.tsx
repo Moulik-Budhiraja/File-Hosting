@@ -10,6 +10,7 @@ import {
 } from "react";
 
 import { apiFetch, isApiError } from "@/lib/api";
+import { useAuth } from "@/lib/auth-context";
 import { splitHref, useHref } from "@/lib/location";
 import { generateTempPassword } from "@/lib/password";
 import { newRequestId, RequestIdUnavailableError } from "@/lib/request-id";
@@ -19,13 +20,13 @@ import { Dialog } from "./Dialog";
 import { Icon } from "./icons";
 import { SecretOnceDialog } from "./SecretOnceDialog";
 import {
+  DialogText,
   Loading,
   LoadFailed,
   replaceParams,
   SearchBox,
   Segments,
   StaleToast,
-  Tabs,
   useAnswer,
   useDates,
   useNotice,
@@ -95,6 +96,10 @@ function PersonFacts({ user }: { user: PublicUser }) {
   const dates = useDates();
   const sessions = user.sessions_count ?? 0;
   const facts = [
+    [
+      "Last active",
+      user.last_active_at ? dates.day(user.last_active_at) : "Never",
+    ],
     ["Files", (user.files_count ?? 0).toLocaleString("en-US")],
     ["API keys", (user.api_keys_count ?? 0).toLocaleString("en-US")],
     ["Signed in on", `${sessions} ${sessions === 1 ? "device" : "devices"}`],
@@ -117,6 +122,7 @@ function PersonFacts({ user }: { user: PublicUser }) {
 }
 
 export function UsersDirectory() {
+  const { user: you } = useAuth();
   const dates = useDates();
   const phone = usePhone();
   const { params } = splitHref(useHref());
@@ -430,13 +436,14 @@ export function UsersDirectory() {
     }
   }
 
-  const shown = useRef({ search: false }).current;
+  // Once shown, these stay, so using one never takes it away.
+  const shown = useRef({ search: false, filter: false }).current;
   shown.search ||= search !== "" || users.length >= SEARCH_FROM;
+  shown.filter ||= filter !== "all" || users.length > 1;
 
   const person = selected ? (
     <>
       <Segments
-        className="role-choice"
         label="Role"
         options={ROLES}
         value={selected.role}
@@ -483,8 +490,19 @@ export function UsersDirectory() {
   );
 
   return (
-    <div className="page" data-panel={besidesList}>
+    <div className="page">
       <PageHead title="People">
+        {shown.filter ? (
+          <Segments
+            className="page-filter"
+            label="Show"
+            options={FILTERS}
+            value={filter}
+            onChange={(next) =>
+              replaceParams({ scope: next === "all" ? null : next })
+            }
+          />
+        ) : null}
         {shown.search ? (
           <SearchBox
             label="Search username"
@@ -505,15 +523,6 @@ export function UsersDirectory() {
         </button>
       </PageHead>
 
-      <Tabs
-        label="Show"
-        options={FILTERS}
-        value={filter}
-        onChange={(next) =>
-          replaceParams({ scope: next === "all" ? null : next })
-        }
-      />
-
       {!data ? (
         error ? (
           <LoadFailed onRetry={() => void reload()}>
@@ -522,102 +531,117 @@ export function UsersDirectory() {
         ) : (
           <Loading />
         )
-      ) : visible.length === 0 ? (
-        <div className="state">
-          <p>No accounts match.</p>
-          <button
-            type="button"
-            className="button"
-            onClick={() => {
-              setSearch("");
-              replaceParams({ scope: null, q: null });
-            }}
-          >
-            Clear filters
-          </button>
-        </div>
       ) : (
-        <div className="rows" ref={listRef}>
-          {/* Roles are spelled out because on a phone CSS stacks the cells,
-              and browsers then stop treating them as a table. */}
-          <table role="table" className="row-table people-table">
-            <thead role="rowgroup">
-              <tr role="row">
-                <th role="columnheader" scope="col">
-                  Name
-                </th>
-                <th role="columnheader" scope="col" className="person-role">
-                  Role
-                </th>
-                <th role="columnheader" scope="col" className="person-files">
-                  Files
-                </th>
-                <th role="columnheader" scope="col" className="person-keys">
-                  Keys
-                </th>
-                <th role="columnheader" scope="col" className="person-seen">
-                  Last active
-                </th>
-              </tr>
-            </thead>
-            <tbody role="rowgroup">
-              {visible.map((user) => (
-                <tr
-                  key={user.id}
-                  role="row"
-                  data-selected={user.id === selectedId}
-                  data-disabled={!user.active}
-                  onClick={() =>
-                    user.id === selectedId
-                      ? closePanel()
-                      : replaceParams({ sel: user.id })
-                  }
-                >
-                  <td role="cell" className="cell-name">
-                    {/* Its click reaches the row, which does the work. */}
-                    <button
-                      type="button"
-                      className="row-open"
-                      title={user.username}
-                      aria-expanded={user.id === selectedId}
+        <div className="people" data-panel={besidesList}>
+          {visible.length === 0 ? (
+            <div className="state">
+              <p>No accounts match.</p>
+              <button
+                type="button"
+                className="button"
+                onClick={() => {
+                  setSearch("");
+                  replaceParams({ scope: null, q: null });
+                }}
+              >
+                Clear filters
+              </button>
+            </div>
+          ) : (
+            <div className="rows" ref={listRef}>
+              {/* Roles are spelled out because CSS lays the cells out, and
+                browsers then stop treating them as a table. */}
+              <table role="table" className="row-table people-table">
+                <thead role="rowgroup">
+                  <tr role="row">
+                    <th role="columnheader" scope="col">
+                      Name
+                    </th>
+                    <th role="columnheader" scope="col" className="cell-under">
+                      Role
+                    </th>
+                    <th
+                      role="columnheader"
+                      scope="col"
+                      className="person-files"
                     >
-                      {user.username}
-                    </button>
-                  </td>
-                  <td role="cell" className="person-role">
-                    {roleText(user)}
-                  </td>
-                  <td role="cell" className="person-files">
-                    {(user.files_count ?? 0).toLocaleString("en-US")}
-                  </td>
-                  <td role="cell" className="person-keys">
-                    {(user.api_keys_count ?? 0).toLocaleString("en-US")}
-                  </td>
-                  <td role="cell" className="person-seen">
-                    {user.last_active_at
-                      ? dates.day(user.last_active_at)
-                      : "Never"}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+                      Files
+                    </th>
+                    <th role="columnheader" scope="col" className="person-keys">
+                      Keys
+                    </th>
+                    <th role="columnheader" scope="col" className="person-seen">
+                      Last active
+                    </th>
+                  </tr>
+                </thead>
+                <tbody role="rowgroup">
+                  {visible.map((user) => (
+                    <tr
+                      key={user.id}
+                      role="row"
+                      data-selected={user.id === selectedId}
+                      data-disabled={!user.active}
+                      onClick={() =>
+                        user.id === selectedId
+                          ? closePanel()
+                          : replaceParams({ sel: user.id })
+                      }
+                    >
+                      <td role="cell" className="cell-name">
+                        <span
+                          className="avatar person-mark"
+                          data-you={user.id === you.id}
+                          aria-hidden="true"
+                        >
+                          {Array.from(user.username)[0]}
+                        </span>
+                        {/* Its click reaches the row, which does the work. */}
+                        <button
+                          type="button"
+                          className="row-open"
+                          title={user.username}
+                          aria-expanded={user.id === selectedId}
+                        >
+                          {user.username}
+                        </button>
+                      </td>
+                      <td role="cell" className="cell-under">
+                        {roleText(user)}
+                      </td>
+                      <td role="cell" className="person-files">
+                        {(user.files_count ?? 0).toLocaleString("en-US")}
+                      </td>
+                      <td role="cell" className="person-keys">
+                        {(user.api_keys_count ?? 0).toLocaleString("en-US")}
+                      </td>
+                      <td role="cell" className="person-seen">
+                        {user.last_active_at
+                          ? dates.day(user.last_active_at)
+                          : "Never"}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+          {selected && !phone ? (
+            <aside
+              ref={panelRef}
+              className="person-panel"
+              aria-label={selected.username}
+            >
+              <header className="person-head">
+                <h2>{selected.username}</h2>
+                {closeButton}
+              </header>
+              {person}
+            </aside>
+          ) : null}
         </div>
       )}
 
-      {selected && !phone ? (
-        <aside
-          ref={panelRef}
-          className="person-panel"
-          aria-label={selected.username}
-        >
-          <header className="person-head">
-            <h2>{selected.username}</h2>
-            {closeButton}
-          </header>
-          {person}
-        </aside>
-      ) : null}
       {selected && phone ? (
         <Dialog
           title={selected.username}
@@ -645,7 +669,7 @@ export function UsersDirectory() {
           onClose={() => setCreateOpen(false)}
         >
           <form onSubmit={submitCreate} noValidate>
-            <div className="field">
+            <div className="field field-checked">
               <label className="label" htmlFor={usernameId}>
                 Username
               </label>
@@ -678,7 +702,6 @@ export function UsersDirectory() {
                 Role
               </span>
               <Segments
-                className="role-choice"
                 label="Role"
                 options={ROLES}
                 value={createRole}
@@ -692,7 +715,7 @@ export function UsersDirectory() {
             <div className="dialog-actions">
               <button
                 type="button"
-                className="button"
+                className="button button-plain"
                 disabled={busy}
                 onClick={() => setCreateOpen(false)}
               >
@@ -824,16 +847,11 @@ function ConfirmDialog({
       busy={busy}
       onClose={onCancel}
     >
-      <p>{copy.text}</p>
-      {error ? (
-        <p className="field-error" role="alert">
-          {error}
-        </p>
-      ) : null}
+      <DialogText error={error}>{copy.text}</DialogText>
       <div className="dialog-actions">
         <button
           type="button"
-          className="button"
+          className="button button-plain"
           disabled={busy}
           onClick={onCancel}
         >

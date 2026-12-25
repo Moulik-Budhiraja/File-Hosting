@@ -6,7 +6,15 @@ import { changesAreUnsaved, LibraryStore } from "@/lib/library-store";
 import { ResponseCache } from "@/lib/response-cache";
 import type { FileMetadata } from "@/lib/types";
 import { ada, FakeServer, makeFile, problem, sam } from "@/testing/fake-server";
-import { changeTag, deleteFiles, setAccess, transferTo } from "./file-actions";
+import { toSets } from "@/lib/sets";
+import {
+  changeTag,
+  comparisonLink,
+  deleteFiles,
+  setAccess,
+  toMarkdown,
+  transferTo,
+} from "./file-actions";
 
 const everything = parseLibraryQuery(new URLSearchParams(), "admin");
 const lost = () => Promise.reject(new TypeError("network response lost"));
@@ -479,5 +487,53 @@ describe("deleting", () => {
     expect(names()).toContain("gone.zip");
     expect(await deleteFiles(store, [gone])).toBeNull();
     expect(server.files).toEqual([kept]);
+  });
+});
+
+describe("a set as text", () => {
+  const pictures = (...names: string[]) =>
+    names.map((name) => makeFile(name, { mime_type: "image/png" }));
+  const cell = ({ name, raw_url, preview_url }: FileMetadata) =>
+    `[![${name}](${raw_url})](${preview_url})`;
+
+  test("a comparison link names both files", () => {
+    const [after, before] = pictures("a-after.png", "a-before.png");
+    expect(comparisonLink({ after: after!, before: before! })).toBe(
+      `https://files.test/${after!.id}?before=${before!.id}`,
+    );
+  });
+
+  test("before is beside after, and a missing one leaves its cell empty", () => {
+    const [after, before, dark] = pictures(
+      "a-light-after.png",
+      "a-light-before.png",
+      "a-dark-after.png",
+    );
+    const [set] = toSets([after!, before!, dark!]);
+    expect(toMarkdown(set!).split("\n")).toEqual([
+      "| Before | After |",
+      "| --- | --- |",
+      `| ${cell(before!)} | ${cell(after!)} |`,
+      `|  | ${cell(dark!)} |`,
+    ]);
+  });
+
+  test("without before and after, light is beside dark", () => {
+    const [light, dark] = pictures("a-light.png", "a-dark.png");
+    expect(toMarkdown(toSets([light!, dark!])[0]!).split("\n")).toEqual([
+      "| Light | Dark |",
+      "| --- | --- |",
+      `| ${cell(light!)} | ${cell(dark!)} |`,
+    ]);
+  });
+
+  test("a video is a link, and a name can't break the table", () => {
+    const files = ["a|b [1] after.mp4", "a|b [1] before.mp4"].map((name) =>
+      makeFile(name, { mime_type: "video/mp4" }),
+    );
+    const rows = toMarkdown(toSets(files)[0]!).split("\n");
+    expect(rows[2]).toBe(
+      `| [a\\|b \\[1\\] before.mp4](${files[1]!.preview_url}) | [a\\|b \\[1\\] after.mp4](${files[0]!.preview_url}) |`,
+    );
   });
 });
