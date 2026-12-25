@@ -86,6 +86,8 @@ interface Rule {
 const lower = (text: string) => text.toLowerCase();
 
 export class FakeServer {
+  /** What a file's own record says and a list of files leaves out. */
+  readonly onlyAlone = new Map<string, Partial<FileMetadata>>();
   files: FileMetadata[];
   viewer: PublicUser | null;
   users: PublicUser[] = [ada, sam, kim];
@@ -327,7 +329,8 @@ export class FakeServer {
       );
       if (!file || !this.visible(file))
         return problem(404, "File was not found");
-      if (method === "GET") return json(200, file);
+      if (method === "GET")
+        return json(200, { ...file, ...this.onlyAlone.get(file.id) });
       if (this.viewer.role !== "admin" && file.owner_id !== this.viewer.id)
         return problem(403, "Only the owner can change this file");
       if (method === "PATCH")

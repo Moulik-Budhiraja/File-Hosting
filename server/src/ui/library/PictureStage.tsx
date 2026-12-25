@@ -162,6 +162,10 @@ export function PictureStage({
     drag.current = null;
     delete frame.current?.dataset.dragging;
   };
+  // Another side can be chosen with the keyboard while the line is held.
+  useLayoutEffect(() => {
+    if (!comparing) letGo();
+  }, [comparing]);
   /** It was the page that moved, or a second finger that zooms it. */
   const cancel = () => {
     if (drag.current) frame.current?.style.setProperty("--at", `${at}%`);
@@ -365,6 +369,7 @@ export function PairStage({
   after,
   under,
   zoomed,
+  originals,
   onZoom,
   onFail,
 }: {
@@ -374,13 +379,30 @@ export function PairStage({
   after: FileMetadata;
   under: string | null;
   zoomed: boolean;
+  /** How large each really is, once that is known. */
+  originals: Array<Size | null>;
   onZoom: (zoomed: boolean) => void;
   onFail: () => void;
 }) {
   const box = useRef<HTMLDivElement>(null);
+  /** What was clicked last to zoom in or out, and in which of the two. */
+  const point = useRef<{ side: number; x: number; y: number } | null>(null);
   useLayoutEffect(() => {
-    box.current?.parentElement?.scrollTo(0, 0);
-  }, []);
+    const stage = box.current?.parentElement;
+    if (!stage) return;
+    // The one before it can have been scrolled.
+    if (!point.current) {
+      stage.scrollTo(0, 0);
+      return;
+    }
+    const { side, x, y } = point.current;
+    const frame =
+      box.current!.querySelectorAll<HTMLElement>(".stage-frame")[side]!;
+    stage.scrollTo(
+      frame.offsetLeft + frame.offsetWidth * x - stage.clientWidth / 2,
+      frame.offsetTop + frame.offsetHeight * y - stage.clientHeight / 2,
+    );
+  }, [zoomed]);
   const sizes = [before, after].map((file) => file.stored_image!);
   const ratios = sizes.map(({ width, height }) => width / height);
   const least = Math.min(...ratios);
@@ -400,7 +422,7 @@ export function PairStage({
             style={
               {
                 "--ratio": ratios[at],
-                "--natural": `${(file.dimensions ?? sizes[at]!).width}px`,
+                "--natural": `${(originals[at] ?? sizes[at]!).width}px`,
                 "--tint": file.color ?? undefined,
               } as React.CSSProperties
             }
@@ -422,7 +444,15 @@ export function PairStage({
               onMouseDown={(event) => event.preventDefault()}
               onClick={(event) => {
                 // See the same check for a single picture.
-                if (event.detail < 2) onZoom(!zoomed);
+                if (event.detail > 1) return;
+                const place = event.currentTarget.getBoundingClientRect();
+                const pointed = event.clientX !== 0 || event.clientY !== 0;
+                point.current = {
+                  side: at,
+                  x: pointed ? (event.clientX - place.left) / place.width : 0.5,
+                  y: pointed ? (event.clientY - place.top) / place.height : 0,
+                };
+                onZoom(!zoomed);
               }}
             />
           </div>

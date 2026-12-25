@@ -181,10 +181,7 @@ describe("the whole library in one answer", { concurrency: false }, () => {
       const label = `${viewer}${query}`;
       assert.equal(items.length, ids, label);
       const expected = items.map(
-        ({ sha256: _sha, preview_url: _page, raw_url: _raw, ...rest }) => ({
-          ...rest,
-          tags: rest.tags.map((tag) => (tag === "Work" ? "work" : tag)),
-        }),
+        ({ sha256: _sha, preview_url: _page, raw_url: _raw, ...rest }) => rest,
       );
       assert.deepEqual(unpack(packed), expected, label);
       // Names and people a viewer can't see are not given away beside it.
@@ -209,6 +206,11 @@ describe("the whole library in one answer", { concurrency: false }, () => {
     const { tags, files } = await library("ada");
     assert.deepEqual(tags, ["only-kim", "Alpha", "work"]);
     assert.deepEqual(files.tags[files.id.indexOf("Tied00B")], [2]);
+    // A single record would otherwise make a second tag of it in the page.
+    assert.deepEqual((await service.get("Tied00B"))?.tags, ["work"]);
+    const added = await add("Tied00D", { tags: ["ALPHA", "Brand-new"] });
+    assert.deepEqual(added.tags, ["Alpha", "Brand-new"]);
+    await service.delete("Tied00D");
   });
 
   it("asks for a credential and a known owner", async () => {

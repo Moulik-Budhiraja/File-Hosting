@@ -82,13 +82,22 @@ async function openBefore(
 
 /**
  * Whether a browser may have left the cookie of a signed-in person out. It
- * does when a link on another site opens the page. And on a reload after that,
- * which WebKit even says the page itself asked for.
+ * does when a link on another site opens the page, and WebKit also does on the
+ * way back or forward to it. That looks like an address someone typed, except
+ * that other browsers say so when it was a person.
  */
-function mayBeSignedIn(request: Request, from: readonly string[]): boolean {
+function mayBeSignedIn(request: Request): boolean {
+  const from = request.headers.get("sec-fetch-site");
+  const wentBack = from === "none" && !request.headers.has("sec-fetch-user");
+  return (from === "cross-site" || wentBack) && !sentSession(request);
+}
+
+/** The same for a page that is there. WebKit calls a reload the page's own. */
+function mayBeInLibrary(request: Request): boolean {
   return (
-    from.includes(request.headers.get("sec-fetch-site") ?? "") &&
-    !sentSession(request)
+    mayBeSignedIn(request) ||
+    (request.headers.get("sec-fetch-site") === "same-origin" &&
+      !sentSession(request))
   );
 }
 
@@ -102,9 +111,7 @@ async function libraryExtras(
   });
   // An API key opens files, but the library asks for a password.
   if (principal) return { inLibrary: principal.source === "session" };
-  return {
-    asksAgain: mayBeSignedIn(request, ["cross-site", "same-origin"]),
-  };
+  return { asksAgain: mayBeInLibrary(request) };
 }
 
 async function responseFor(
@@ -163,8 +170,11 @@ async function responseFor(
   } catch {
     await settleUnavailableTiming(startedAt);
     // The second time it is the page itself that asks, so there is no third.
-    const asksAgain = mayBeSignedIn(request, ["cross-site"]);
-    return unavailablePageResponse(includeBody, undefined, asksAgain);
+    return unavailablePageResponse(
+      includeBody,
+      undefined,
+      mayBeSignedIn(request),
+    );
   }
 }
 

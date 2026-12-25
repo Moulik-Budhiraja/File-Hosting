@@ -76,9 +76,12 @@ export function prepareBrowser(): {
   };
   window.addEventListener("click", follow);
   onTestFinished(() => window.removeEventListener("click", follow));
-  window.scrollTo = window.scrollBy = () => undefined;
-  Element.prototype.scrollTo = () => undefined;
-  Element.prototype.scrollIntoView = () => undefined;
+  // They say when they are done in newer browsers. An effect that returned that
+  // would take the whole page down.
+  const scrolled = (): void => Promise.resolve() as unknown as void;
+  window.scrollTo = window.scrollBy = scrolled;
+  Element.prototype.scrollTo = scrolled;
+  Element.prototype.scrollIntoView = scrolled;
   HTMLMediaElement.prototype.play = async () => undefined;
   window.matchMedia = (media) =>
     Object.assign(new EventTarget(), {

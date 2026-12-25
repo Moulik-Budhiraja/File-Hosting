@@ -106,6 +106,7 @@ function other<T extends string>(value: T, one: T, two: T): T {
   return value === one ? two : one;
 }
 
+const LOOKS = ["light", "dark"] as const;
 const opposite = (look: Look) => other<Look>(look, "light", "dark");
 const uploaded = (file: FileMetadata) => Date.parse(file.created_at);
 
@@ -228,7 +229,7 @@ export function pick(set: FileSet, age: Age, look: Look): FileMetadata {
 /** Where in its set a file is. */
 export function placeOf(set: FileSet, id: string): { age: Age; look: Look } {
   for (const age of ["after", "before"] as const)
-    for (const look of ["light", "dark"] as const)
+    for (const look of LOOKS)
       if (set[age][look]?.id === id) return { age, look };
   return { age: "after", look: "light" };
 }
@@ -273,6 +274,13 @@ export function pairOf(set: FileSet, look: Look): Pair | null {
     even,
   };
 }
+
+/** The files of a set that are shown next to each other. */
+export const besideEachOther = (set: FileSet): FileMetadata[] =>
+  LOOKS.flatMap((look) => {
+    const pair = pairOf(set, look);
+    return pair && !pair.even ? [pair.before, pair.after] : [];
+  });
 
 /** The look to show a set in: the wanted one, unless only the other has a
  * before to lay over its after. */

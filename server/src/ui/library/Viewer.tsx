@@ -124,7 +124,8 @@ export interface ViewerProps {
   set: FileSet;
   file: FileMetadata;
   /** Of the original picture, once that is known. */
-  dimensions: Size | null;
+  /** The size of an original, once its own record is here. */
+  sizeOf: (file: FileMetadata) => Size | null;
   clock: Clock;
   tags: TagSummary[];
   ownerName: string | null;
@@ -157,7 +158,7 @@ export interface ViewerProps {
 export function Viewer({
   set,
   file,
-  dimensions,
+  sizeOf,
   clock,
   tags,
   ownerName,
@@ -216,7 +217,7 @@ export function Viewer({
     : pairOf(set, lookFor(set, look))
       ? ["before", "compare", "after"]
       : ["before", "after"];
-  const original = file.dimensions ?? dimensions ?? measured;
+  const original = sizeOf(file) ?? measured;
   const several = set.files.length > 1;
 
   const usual = useCallback(
@@ -399,6 +400,7 @@ export function Viewer({
       after={pair.after}
       under={under}
       zoomed={zoomed}
+      originals={[sizeOf(pair.before), sizeOf(pair.after)]}
       onZoom={setZoomed}
       onFail={fail}
     />

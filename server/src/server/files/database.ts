@@ -709,12 +709,14 @@ export class FileRepository {
 
     const placeholders = ids.map(() => "?").join(", ");
     const rows = await this.client.execute({
-      sql: `SELECT file_id, tag_name FROM file_tags WHERE file_id IN (${placeholders}) ORDER BY tag_name COLLATE NOCASE`,
+      // A tag has one spelling, however it was typed for this file.
+      sql: `SELECT ft.file_id, t.name FROM file_tags ft JOIN tags t ON t.name = ft.tag_name
+        WHERE ft.file_id IN (${placeholders}) ORDER BY t.name`,
       args: ids,
     });
     for (const row of rows.rows) {
       const fileId = rowString(row, "file_id");
-      result.get(fileId)?.push(rowString(row, "tag_name"));
+      result.get(fileId)?.push(rowString(row, "name"));
     }
     return result;
   }
@@ -812,8 +814,16 @@ export class FileRepository {
             ],
           });
         }
+        const spelled = await transaction.execute({
+          sql: `SELECT t.name FROM file_tags ft JOIN tags t ON t.name = ft.tag_name
+            WHERE ft.file_id = ? ORDER BY t.name`,
+          args: [file.id],
+        });
         await transaction.commit();
-        return { ...file, tags: [...tags].sort((a, b) => a.localeCompare(b)) };
+        return {
+          ...file,
+          tags: spelled.rows.map((row) => rowString(row, "name")),
+        };
       } catch (error) {
         await transaction.rollback();
         throw error;

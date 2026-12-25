@@ -349,6 +349,31 @@ describe("in the viewer", () => {
     expect(atOf()).toBe("75%");
   });
 
+  test("another side chosen while the line is held shows all of that side", async () => {
+    await openConsole(new FakeServer(shots()));
+    clickFile("menu");
+    await settle();
+    const frame = document.querySelector<HTMLElement>(".stage-frame")!;
+    frame.getBoundingClientRect = () => new DOMRect(0, 0, 400, 300);
+    const surface = screen.getByRole("button", { name: "Zoom in" });
+    surface.setPointerCapture = () => undefined;
+    const at = (clientX: number) => ({
+      clientX,
+      clientY: 150,
+      button: 0,
+      pointerId: 1,
+    });
+    fireEvent.pointerDown(surface, at(200));
+    fireEvent.pointerMove(surface, at(300));
+    expect(atOf()).toBe("75%");
+    await key("ArrowDown");
+    expect(sides()).toBe("Before Compare After*");
+    fireEvent.pointerMove(surface, at(320));
+    fireEvent.pointerUp(surface, at(320));
+    expect(atOf()).toBe("0%");
+    expect(frame.dataset.dragging).toBeUndefined();
+  });
+
   test("a double tap zooms in once", async () => {
     await openConsole(new FakeServer(shots()));
     clickFile("menu");
@@ -580,7 +605,10 @@ describe("in the viewer", () => {
       }),
       picture("menu-before.png"),
     ];
-    await openConsole(new FakeServer(files));
+    const server = new FakeServer(files);
+    for (const { id } of files)
+      server.onlyAlone.set(id, { dimensions: { width: 2880, height: 1800 } });
+    await openConsole(server);
     clickFile("menu");
     await settle();
     const shown = () =>
@@ -598,13 +626,33 @@ describe("in the viewer", () => {
       "After: menu-after.png",
     ]);
     expect(screen.queryByRole("slider")).toBeNull();
-    // Both zoom as one.
-    fireEvent.click(screen.getAllByRole("button", { name: "Zoom in" })[0]!);
+    // Both zoom as one, to what was pointed at in the newer one.
+    const [older, newer] =
+      document.querySelectorAll<HTMLElement>(".stage-frame");
+    for (const [frame, left] of [
+      [older!, 0],
+      [newer!, 1024],
+    ] as const)
+      Object.defineProperties(frame, {
+        offsetLeft: { value: left },
+        offsetTop: { value: 30 },
+        offsetWidth: { value: 1000 },
+        offsetHeight: { value: 2000 },
+      });
+    const zoomIn = screen.getAllByRole("button", { name: "Zoom in" })[1]!;
+    zoomIn.getBoundingClientRect = () => new DOMRect(600, 100, 400, 800);
+    const scrolled = vi.spyOn(Element.prototype, "scrollTo");
+    fireEvent.click(zoomIn, { clientX: 900, clientY: 300 });
+    expect(scrolled.mock.calls.at(-1)).toEqual([1024 + 750, 30 + 500]);
     expect(screen.getAllByRole("button", { name: "Zoom out" })).toHaveLength(2);
     fireEvent.click(screen.getAllByRole("button", { name: "Zoom out" })[1]!);
 
     await press("Copy link");
     expect(copied).toEqual([`${files[0]!.preview_url}?before=${files[1]!.id}`]);
+    // The list doesn't say how large the originals are. Zoomed in, every pixel
+    // of them should show.
+    expect(newer!.style.getPropertyValue("--natural")).toBe("2880px");
+    expect(older!.style.getPropertyValue("--natural")).toBe("2880px");
     await press("Before");
     expect(sides()).toBe("Before* Compare After");
     expect(shown()).toEqual([]);

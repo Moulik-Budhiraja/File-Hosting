@@ -57,7 +57,14 @@ import {
 import { plainSpaces } from "@/lib/names";
 import { useResponseCache } from "@/lib/response-cache";
 import { safeStorageGet, safeStorageSet } from "@/lib/safe-storage";
-import { hasBoth, pairOf, placeOf, toSets, type FileSet } from "@/lib/sets";
+import {
+  besideEachOther,
+  hasBoth,
+  pairOf,
+  placeOf,
+  toSets,
+  type FileSet,
+} from "@/lib/sets";
 import { projectsOf } from "@/lib/tag-names";
 import type { FileMetadata, PublicUser, Visibility } from "@/lib/types";
 import { UploadQueue } from "@/lib/uploads";
@@ -546,12 +553,20 @@ export function Library({
   // What only a single file's record says: its fingerprint, and the size of
   // the original picture.
   const record = file ? (records.get(file.id) ?? file) : null;
+  const openSet = useMemo(
+    () => (file ? (setOf.get(file.id) ?? toSets([file])[0]!) : null),
+    [file, setOf],
+  );
   const lacking =
-    file !== null &&
-    !records.has(file.id) &&
-    (!file.sha256 || (kindOf(file.mime_type) === "image" && !file.dimensions))
-      ? file.id
-      : null;
+    [
+      ...(file ? [file] : []),
+      ...(openSet ? besideEachOther(openSet) : []),
+    ].find(
+      (each) =>
+        !records.has(each.id) &&
+        (!each.sha256 ||
+          (kindOf(each.mime_type) === "image" && !each.dimensions)),
+    )?.id ?? null;
   useEffect(() => {
     if (!lacking) return;
     const request = new AbortController();
@@ -563,10 +578,6 @@ export function Library({
     return () => request.abort();
   }, [lacking]);
 
-  const openSet = useMemo(
-    () => (file ? (setOf.get(file.id) ?? toSets([file])[0]!) : null),
-    [file, setOf],
-  );
   // Taking the tag off that the list is about takes the file out of the list.
   // The ones beside it stay its neighbours until another one is opened.
   const at = openSet ? ordered.indexOf(openSet) : -1;
@@ -1631,7 +1642,9 @@ export function Library({
         <Viewer
           set={openSet}
           file={file}
-          dimensions={record?.dimensions ?? null}
+          sizeOf={(each) =>
+            each.dimensions ?? records.get(each.id)?.dimensions ?? null
+          }
           clock={clock}
           tags={tags}
           ownerName={ownerName(file)}

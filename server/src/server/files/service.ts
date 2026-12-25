@@ -331,8 +331,9 @@ export class FileService {
       this.repository.getDerivative(file.id, "standard"),
     ]);
     if (!size || !shown) return size;
-    // Camera photos can be stored sideways. The rendered copy is upright. A
-    // nearly square one can round to a square copy, which says nothing.
+    // Other kinds than JPEG can be stored sideways too. The rendered copy is
+    // upright. A nearly square one can round to a square copy, which says
+    // nothing.
     return Math.sign(size.width - size.height) *
       Math.sign(shown.width - shown.height) <
       0

@@ -365,6 +365,36 @@ test("two pages of different lengths are next to each other, whole, with their t
   }
 });
 
+test("in the library the two zoom as one, to what was clicked", async ({
+  browser,
+  baseURL,
+}) => {
+  const context = await browser.newContext({ baseURL });
+  await signInContext(context, baseURL!, owner.username, owner.password);
+  const page = await context.newPage();
+  const thrown: string[] = [];
+  page.on("pageerror", (error) => thrown.push(String(error)));
+  await page.goto(`/files?sel=${ids["shared-after-longer.png"]}`);
+  const newer = page.locator(".stage-frame").nth(1);
+  const stage = (await page.locator(".stage").boundingBox())!;
+  const before = (await newer.boundingBox())!;
+  await page.mouse.click(
+    before.x + before.width * 0.25,
+    before.y + before.height * 0.6,
+  );
+  await expect(page.getByRole("button", { name: "Zoom out" })).toHaveCount(2);
+  await expect
+    .poll(async () => (await newer.boundingBox())!.width)
+    .toBeGreaterThan(before.width * 1.5);
+  const box = (await newer.boundingBox())!;
+  expect(box.x + box.width * 0.25).toBeGreaterThan(stage.x);
+  expect(box.x + box.width * 0.25).toBeLessThan(stage.x + stage.width);
+  expect(box.y + box.height * 0.6).toBeCloseTo(stage.y + stage.height / 2, -1);
+  await page.keyboard.press("Escape");
+  expect(thrown).toEqual([]);
+  await context.close();
+});
+
 test("the line stays where it is held", async ({ page }) => {
   await page.goto(comparison("wall"));
   const line = page.getByRole("slider");

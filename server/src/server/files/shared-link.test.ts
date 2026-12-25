@@ -8,6 +8,7 @@ import { after, before, describe, it } from "node:test";
 import sharp from "sharp";
 
 import { GET, HEAD } from "../../app/[id]/route";
+import { processNextDerivativeJob } from "./image-derivative-worker";
 import { FileService } from "./service";
 import { setFileServiceForTests } from "./singleton";
 import type { StoredFile, Visibility } from "./types";
@@ -240,6 +241,55 @@ describe("shared links", { concurrency: false }, () => {
           /<div class="(?:fit )?(pair|beside)[ "]/u.exec(page.html) ?? [];
         assert.equal(layout, compares, `${width} by ${height}`);
       }
+    });
+
+    it("enlarges two small ones of different shapes, with room for the words", async () => {
+      const older = await picture("older.png", { width: 16, height: 16 });
+      const newer = await picture("newer.png", { width: 16, height: 20 });
+      const page = await open(`/${newer.id}?before=${older.id}`);
+      assert.match(
+        page.html,
+        /<div class="beside enlarged" style="--max:208px;--ratio:0\.8000">/u,
+      );
+    });
+
+    it("compares photos taken sideways as they are shown", async () => {
+      const photo = async (name: string, height: number) =>
+        upload(
+          await sharp({
+            create: { width: 600, height, channels: 3, background: "teal" },
+          })
+            .withMetadata({ orientation: 6 })
+            .jpeg()
+            .toBuffer(),
+          name,
+          "image/jpeg",
+        );
+      const [older, newer] = [
+        await photo("older.jpg", 400),
+        await photo("newer.jpg", 400),
+      ];
+      const page = await open(`/${newer.id}?before=${older.id}`);
+      assert.match(page.html, /<div class="fit pair" style="--max:400px;/u);
+      assert.match(page.html, /alt="newer\.jpg" width="400" height="600"/u);
+    });
+
+    it("goes by the stored copies, as the library does, also for a picture that may move", async () => {
+      const webp = async (name: string, width: number, height: number) => {
+        const contents = await sharp({
+          create: { width, height, channels: 3, background: "teal" },
+        })
+          .webp()
+          .toBuffer();
+        const file = await upload(contents, name, "image/webp");
+        while (await processNextDerivativeJob(service, "shared-links"));
+        assert.ok(await service.getDerivative(file.id, "standard"));
+        return file;
+      };
+      const older = await webp("older.webp", 2200, 1100);
+      const newer = await webp("newer.webp", 2000, 1600);
+      const page = await open(`/${newer.id}?before=${older.id}`);
+      assert.match(page.html, /<div class="beside"/u);
     });
 
     it("puts pages of different lengths next to each other, without a script", async () => {
@@ -485,11 +535,26 @@ describe("shared links", { concurrency: false }, () => {
         await open(`/${afterPicture.id}`, { "sec-fetch-site": "same-origin" }),
         arrived,
       );
-      for (const site of ["none", "same-site"])
+      // It also leaves it out on the way back, which it says nobody asked for.
+      assert.deepEqual(
+        await open(`/${afterPicture.id}`, { "sec-fetch-site": "none" }),
+        arrived,
+      );
+      for (const headers of [
+        { "sec-fetch-site": "none", "sec-fetch-user": "?1" },
+        { "sec-fetch-site": "same-site" },
+        {},
+      ])
         assert.deepEqual(
-          await open(`/${afterPicture.id}`, { "sec-fetch-site": site }),
-          await open(`/${afterPicture.id}`),
-          site,
+          scriptsIn(
+            (
+              await open(
+                `/${afterPicture.id}`,
+                headers as Record<string, string>,
+              )
+            ).html,
+          ),
+          [],
         );
     });
 
@@ -540,6 +605,10 @@ describe("shared links", { concurrency: false }, () => {
         const head = await HEAD(...requestFor(address, elsewhere, "HEAD"));
         assert.deepEqual([...head.headers.entries()], arrived.headers);
       }
+      assert.deepEqual(
+        await open(`/${own.id}`, { "sec-fetch-site": "none" }),
+        arrived,
+      );
       // The page asks by itself then, with the cookie if there is one.
       const asked = { "sec-fetch-site": "same-origin" };
       assert.match(
@@ -550,7 +619,8 @@ describe("shared links", { concurrency: false }, () => {
       assert.doesNotMatch(usual.html, again);
       for (const headers of [
         asked,
-        { "sec-fetch-site": "none" },
+        { "sec-fetch-site": "none", cookie: member },
+        { "sec-fetch-site": "none", "sec-fetch-user": "?1" },
         { ...elsewhere, cookie: member },
         { ...elsewhere, cookie: `${owner}x` },
       ] as Array<Record<string, string>>)

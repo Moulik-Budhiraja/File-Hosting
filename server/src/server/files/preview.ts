@@ -517,7 +517,9 @@ interface Shown {
   /** Its size on the page. Unknown for a few kinds, such as icons. */
   size: ImageSize | undefined;
   original: ImageSize | null;
+  /** What the page can use of those there are, which are all still. */
   copies: Awaited<ReturnType<typeof storedCopies>>;
+  stored: Awaited<ReturnType<typeof storedCopies>>;
 }
 
 /** What it takes to show a file as a picture. Null when no browser could. */
@@ -535,7 +537,7 @@ async function shownPicture(
   const size = original ?? stored?.standard;
   // Without even a readable header a browser would show a broken picture.
   if (!size && SIZED_IMAGE_TYPES.has(file.mimeType)) return null;
-  return { file, size, original, copies };
+  return { file, size, original, copies, stored };
 }
 
 /**
@@ -548,7 +550,7 @@ function arrange(after: Shown, before: Shown): Comparison["how"] | null {
   const alike = (a: number, b: number) => Math.abs(a / b - 1) < MAX_DIFFERENCE;
   if (alike(one.width * other.height, one.height * other.width)) return "over";
   const [now, old] = [after, before].map(
-    ({ size, copies }) => (copies?.standard ?? size!).width,
+    ({ size, stored }) => (stored?.standard ?? size!).width,
   );
   return alike(now!, old!) ? "beside" : null;
 }
@@ -594,13 +596,15 @@ const HANDLE = `<span class="handle" role="slider" tabindex="0" aria-label="How 
 function besideView(newer: Shown, older: Shown, escapedName: string): string {
   const sizes = [older, newer].map(({ size }) => size!);
   const scrolls = sizes.some(isLong);
-  const width = Math.max(...sizes.map((size) => size.width));
+  const widest = Math.max(...sizes.map((size) => size.width));
+  const times = Math.ceil(MIN_PAIR_WIDTH / widest);
+  const width = widest * times;
   const least = Math.min(...sizes.map((size) => size.width / size.height));
   const max = scrolls ? Math.min(width, 1000) : width;
   const shown = `(max-width: 768px) min(50vw, ${max}px), min(50vw - 36px, ${max}px)`;
   const figure = (picture: Shown, side: string, label: string) =>
     `<figure><figcaption>${side}</figcaption>${pictureLink(picture, label, shown, `class="${side.toLowerCase()}"`)}</figure>`;
-  return `<div class="beside${scrolls ? " scrolls" : ""}" style="--max:${max}px;--ratio:${least.toFixed(4)}">${figure(older, "Before", "Before")}${figure(newer, "After", escapedName)}</div>`;
+  return `<div class="beside${scrolls ? " scrolls" : ""}${times > 1 ? " enlarged" : ""}" style="--max:${max}px;--ratio:${least.toFixed(4)}">${figure(older, "Before", "Before")}${figure(newer, "After", escapedName)}</div>`;
 }
 
 async function imageView(
@@ -981,7 +985,9 @@ const STYLES = `
       .hash { user-select: all; -webkit-user-select: all; }
 
       main { flex: 1; display: flex; flex-direction: column; width: 100%; }
-      .stage main { align-items: center; justify-content: center; gap: 24px; padding-bottom: var(--foot); }
+      /* The handle can stick out at the edge of the screen. Not hidden, which
+         would make this what it sticks to. */
+      .stage main { overflow-x: clip; align-items: center; justify-content: center; gap: 24px; padding-bottom: var(--foot); }
       .fit {
         --width: min(100% - 2 * var(--side), (var(--screen) - var(--bar-height) - var(--gap) - var(--foot)) * var(--ratio), var(--max));
         flex: none;
@@ -1034,17 +1040,15 @@ const STYLES = `
       .pair > .before { background: var(--ground); clip-path: inset(0 calc(100% - var(--at)) 0 0); }
       .wipe {
         container-type: size;
-        /* Not hidden, which would make this what the handle sticks to. And only
-           to the sides, since the handle is higher than a flat picture. */
-        overflow-x: clip;
         touch-action: pan-y pinch-zoom;
         user-select: none;
         -webkit-user-select: none;
         animation: fade 0.2s ease-out;
       }
       .side, figcaption { color: var(--ink-2); font-weight: 500; }
-      .side { position: absolute; bottom: calc(100% + 8px); left: 0; pointer-events: none; }
-      .side + .side { left: auto; right: 0; }
+      /* Both have room above a narrow picture as well. */
+      .side { --inset: 0px; position: absolute; bottom: calc(100% + 8px); left: min(var(--inset), 50% - 60px); pointer-events: none; }
+      .side + .side { left: auto; right: min(var(--inset), 50% - 60px); }
       .line { overflow: clip; forced-color-adjust: none; }
       .line::before {
         content: "";
@@ -1207,8 +1211,7 @@ const STYLES = `
           clip-path: inset(-64px 0 0);
         }
         .stage img, .stage a:has(img), video, .pair, .line { border-radius: 0; box-shadow: none; }
-        .side { left: 12px; }
-        .side + .side { right: 12px; }
+        .side { --inset: 12px; }
         .beside { --space: 8px; padding: 0 8px; }
         .stage .beside :is(a, img) { border-radius: 8px; }
         .stage .beside img { box-shadow: 0 0 0 1px var(--edge); }
