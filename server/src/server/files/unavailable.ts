@@ -7,11 +7,15 @@ const CSP =
   "default-src 'none'; style-src 'unsafe-inline'; img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 const pageCache = new Map<string, Buffer>();
 
-function unavailablePage(publicUrl?: string): Buffer {
+/** Loads the page once more, and shows nothing of this one until then. */
+const ASKS_AGAIN = `<meta http-equiv="refresh" content="0"><style>main{animation:show 1s step-end}@keyframes show{from{visibility:hidden}}</style>`;
+
+function unavailablePage(asksAgain: boolean, publicUrl?: string): Buffer {
   const configured = publicUrl ?? process.env.FS_PUBLIC_URL ?? FALLBACK_ORIGIN;
   const origin = new URL(configured).origin;
   const imageUrl = `${origin}/og/0000000.png`;
-  const cached = pageCache.get(origin);
+  const key = `${origin} ${asksAgain}`;
+  const cached = pageCache.get(key);
   if (cached) return cached;
   const page = Buffer.from(`<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
@@ -33,19 +37,24 @@ function unavailablePage(publicUrl?: string): Buffer {
 <meta name="twitter:image" content="${imageUrl}">
 <meta name="twitter:image:alt" content="File unavailable">
 <link rel="canonical" href="${origin}">
-<title>File unavailable</title><style>
-:root{color-scheme:light dark;--ground:#ffffff;--button:#e3e3e6;--button-hover:#d9d9dd;--ink:#1d1d1f;--accent:#0071e3}
-@media (prefers-color-scheme:dark){:root{--ground:#262628;--button:#3a3a3d;--button-hover:#454548;--ink:#f5f5f7;--accent:#0a6fd8}}
-body{margin:0;display:grid;place-items:center;min-height:100vh;min-height:100dvh;background:var(--ground);color:var(--ink);font:400 15px/20px -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;-webkit-font-smoothing:antialiased}
-main{padding:24px;text-align:center}
-h1{margin:0;font-size:20px;line-height:26px;font-weight:700;letter-spacing:-.01em;text-wrap:balance}
-a{display:inline-flex;align-items:center;min-height:38px;margin-top:20px;padding:0 16px;border-radius:10px;background:var(--button);color:var(--ink);font-weight:600;text-decoration:none}
+<title>File unavailable</title>
+<link rel="icon" href="/favicon.ico" sizes="32x32">
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png"><style>
+:root{color-scheme:light dark;--ground:#f4f4f5;--button:#e6e6e9;--button-hover:#dbdbdf;--ink:#18181b;--accent:#2f6fed}
+@media (prefers-color-scheme:dark){:root{--ground:#1d1d20;--button:#2b2b30;--button-hover:#37373d;--ink:#f5f5f6;--accent:#3b82f6}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--ground);color:var(--ink);font:400 15px/20px -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;-webkit-font-smoothing:antialiased}
+main{max-width:392px;margin:0 auto;padding:clamp(40px,25vh,400px) 16px 40px}
+.mark{display:block;width:56px;height:56px;border-radius:16px;background:linear-gradient(90deg,var(--ink) 50%,var(--accent) 50%);forced-color-adjust:none}
+h1{margin:24px 0 0;font-size:22px;line-height:28px;font-weight:700;letter-spacing:-.01em;text-wrap:balance}
+a{display:inline-flex;align-items:center;min-height:48px;margin-top:24px;padding:0 28px;border-radius:24px;background:var(--button);color:var(--ink);font-size:17px;font-weight:600;text-decoration:none}
 a:hover{background:var(--button-hover)}
 a:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
-@media (max-width:768px),(pointer:coarse){a{min-height:44px}}
+@media (max-width:768px){main{padding-top:clamp(24px,10vh,120px)}}
 @media (forced-colors:active){a{border:1px solid CanvasText}a:focus-visible{outline-color:Highlight}}
-</style></head><body><main><h1>This link doesn't exist or you don't have access.</h1><a href="/login?next=referrer">Sign in</a></main></body></html>`);
-  pageCache.set(origin, page);
+</style>${asksAgain ? ASKS_AGAIN : ""}</head><body><main><span class="mark"></span><h1>This link doesn't exist or you don't have access.</h1><a href="/login?next=referrer">Sign in</a></main></body></html>`);
+  pageCache.set(key, page);
   return page;
 }
 let imagePromise: Promise<Buffer> | undefined;
@@ -81,11 +90,16 @@ function commonHeaders(contentType: string, length: number): Headers {
   });
 }
 
+/**
+ * One page for every reason. It asks once more by itself when the browser may
+ * have left the cookie out, which the request alone decides, not the file.
+ */
 export function unavailablePageResponse(
   includeBody: boolean,
   publicUrl?: string,
+  asksAgain = false,
 ): Response {
-  const page = unavailablePage(publicUrl);
+  const page = unavailablePage(asksAgain, publicUrl);
   const headers = commonHeaders("text/html; charset=utf-8", page.length);
   // Preserve only a same-origin recovery path. Cross-origin requests still
   // receive no path-bearing referrer data.
