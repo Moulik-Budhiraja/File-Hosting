@@ -91,6 +91,48 @@ describe("rows of pictures", () => {
   });
 });
 
+test("the server and every browser arrange the same pictures the same way", () => {
+  // Alike in shape, so many arrangements are equally good.
+  const alike = [3, 5, 7, 8, 11, 14].map((count) =>
+    toBatches(
+      Array.from({ length: count }, (_, index) =>
+        makeFile(`${index}.png`, {
+          mime_type: "image/png",
+          tags: [`${count}`],
+          created_at: new Date(clock.now - index * 1000).toISOString(),
+          stored_image: {
+            width: index % 4 === 3 ? 1100 : 1760,
+            height: index % 4 === 3 ? 794 : 1168,
+          },
+        }),
+      ),
+      clock,
+      { byTag: true },
+    ),
+  );
+  const arranged = () =>
+    alike.flatMap((batches) =>
+      Array.from({ length: 80 }, (_, step) =>
+        plan(batches, { width: 320 + step * 23 }).shelves.map((shelf) =>
+          shelf.batches.map(({ lead, rows }) => [
+            lead?.columns.map(({ tiles }) => tiles.length),
+            rows.map(({ tiles }) => tiles.length),
+          ]),
+        ),
+      ),
+    );
+  const here = arranged();
+  const { log } = Math;
+  try {
+    // Off by the last digit, up for some numbers and down for others.
+    Math.log = (value) =>
+      log(value) * (1 + ((Math.trunc(value * 1e6) % 3) - 1) * Number.EPSILON);
+    expect(arranged()).toEqual(here);
+  } finally {
+    Math.log = log;
+  }
+});
+
 /** Only files without a picture, a few for each tag. */
 const papers = library([3, 1, 1, 1, 2, 1, 1, 1, 1, 1, 2, 1, 1]).map(
   (batch) => ({

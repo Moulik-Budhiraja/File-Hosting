@@ -131,11 +131,16 @@ export function isSeen(set: FileSet): boolean {
 
 const sum = (values: number[]) => values.reduce((all, value) => all + value, 0);
 
+// The server and each browser round the last digit of a logarithm or a power
+// in their own way. Left to that, two arrangements that are equally good would
+// come out one way in the page as it is sent and the other once it runs.
+const TIE = 1e-9;
+
 /** Tall pictures need more height to show as much. */
 function rowFor(shapes: number[], row: number): number {
   if (shapes.length === 0) return row;
   const typical = sum(shapes) / shapes.length;
-  return row * (1.6 / typical) ** 0.45;
+  return Math.round(row * (1.6 / typical) ** 0.45 * 100) / 100;
 }
 
 /** The height at which these fill the width exactly. */
@@ -164,7 +169,7 @@ export function breakRows(
       const off = Math.log(height / wanted);
       // Small is worse than large: these are here to be looked at.
       const cost = best[start]! + off * off * (off < 0 ? 1.6 : 1);
-      if (cost < best[end]!) {
+      if (cost < best[end]! - TIE) {
         best[end] = cost;
         from[end] = start;
       }
@@ -248,7 +253,7 @@ function toLead(sets: FileSet[], width: number, gap: number): Lead | null {
       (smallest < 120 ? 1 : 0) +
       (depths.every((deep) => deep === 1) ? 0.5 : 0) +
       (rest.length > count ? 0.04 : 0);
-    if (cost >= least) continue;
+    if (cost >= least - TIE) continue;
     least = cost;
     found = {
       big,
