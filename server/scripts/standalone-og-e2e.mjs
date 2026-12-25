@@ -487,13 +487,16 @@ try {
   );
   process.stdout.write(`${mode} OG E2E passed: 9 cases at ${e2eRoot}\n`);
 } finally {
-  if (worker?.exitCode === null && worker.signalCode === null) {
-    worker.kill("SIGKILL");
-    await new Promise((resolve) => worker.once("close", resolve));
-  }
-  if (child.exitCode === null && child.signalCode === null) {
-    child.kill("SIGKILL");
-    await new Promise((resolve) => child.once("close", resolve));
+  // The worker ends its own job processes when asked to stop. Killed outright,
+  // it would leave them writing to the folder that is removed next.
+  for (const running of [worker, child]) {
+    if (!running || running.exitCode !== null || running.signalCode !== null)
+      continue;
+    const closed = new Promise((resolve) => running.once("close", resolve));
+    running.kill("SIGTERM");
+    const impatient = setTimeout(() => running.kill("SIGKILL"), 10_000);
+    await closed;
+    clearTimeout(impatient);
   }
   if (!requestedRoot) await rm(e2eRoot, { recursive: true, force: true });
 }

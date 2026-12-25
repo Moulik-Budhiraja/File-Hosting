@@ -20,6 +20,8 @@ export type LoginNotice = "session-expired";
 interface LoginFormProps {
   onSuccess: (user: PublicUser, expiresAt?: string) => void;
   notice?: LoginNotice;
+  /** Work was cut off when the last session ended. */
+  unsaved?: boolean;
   initialUsername?: string;
 }
 
@@ -44,6 +46,7 @@ type LoginState =
 export function LoginForm({
   onSuccess,
   notice,
+  unsaved = false,
   initialUsername = "",
 }: LoginFormProps) {
   const [username, setUsername] = useState(initialUsername);
@@ -201,6 +204,9 @@ export function LoginForm({
       {notice === "session-expired" ? (
         <p role="status">Session expired.</p>
       ) : null}
+      {unsaved ? (
+        <p role="status">Some changes or uploads may not have been saved.</p>
+      ) : null}
       <div className="field">
         <label htmlFor={usernameId}>Username</label>
         <input
@@ -319,9 +325,11 @@ function destination(next: string | null): string | null {
 export function SignIn({
   next,
   expired,
+  unsaved,
 }: {
   next: string | null;
   expired: boolean;
+  unsaved: boolean;
 }) {
   const [lastUsername, setLastUsername] = useState("");
 
@@ -336,6 +344,7 @@ export function SignIn({
     <main className="login">
       <LoginForm
         notice={expired ? "session-expired" : undefined}
+        unsaved={unsaved}
         initialUsername={lastUsername}
         onSuccess={(user) => {
           safeStorageSet(LAST_USERNAME_KEY, user.username);

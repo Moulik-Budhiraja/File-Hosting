@@ -1,4 +1,4 @@
-import { apiFetch, isApiError } from "@/lib/api";
+import { apiFetch, isApiError, sessionNow } from "@/lib/api";
 import {
   filesApiPath,
   matcher,
@@ -269,6 +269,7 @@ export class LibraryStore {
       return;
     const request = new AbortController();
     entry.request = request;
+    const asked = sessionNow();
     try {
       const { turn } = this;
       // As the server sent them. Changes go on top each time, since more can
@@ -313,7 +314,11 @@ export class LibraryStore {
       if (request.signal.aborted) return;
       // A list that is already on screen stays; focus or a retry asks again.
       if (entry.loadedAt === 0) entry.failed = true;
-      if (isApiError(error) && error.status === 401) return;
+      if (isApiError(error) && error.status === 401) {
+        if (asked === sessionNow()) return;
+        // The session has been renewed since.
+        entry.again = true;
+      }
       this.touch(entry);
     } finally {
       if (entry.request === request) entry.request = null;
@@ -499,11 +504,26 @@ export class LibraryStore {
   /** For a change whose answer was lost. It may still be at work, so how it
    * ended can show later than the first look. */
   lookAgain(id: string): void {
+    this.later(() => {
+      void this.recheck(id);
+      void this.loadSummary(this.counted);
+    });
+  }
+
+  /** Looks now and later, for a file that may just have been stored. */
+  lookForNew(query: () => LibraryQuery): void {
+    const look = () => {
+      void this.load(query(), { maximumAgeMs: 0 });
+      void this.loadSummary(query().mine);
+    };
+    look();
+    this.later(look);
+  }
+
+  private later(look: () => void): void {
     for (const wait of LATE_MS)
       setTimeout(() => {
-        if (this.closed) return;
-        void this.recheck(id);
-        void this.loadSummary(this.counted);
+        if (!this.closed) look();
       }, wait);
   }
 

@@ -119,6 +119,11 @@ interface LibraryProps {
   onSideClose: () => void;
 }
 
+interface Toast {
+  text: string;
+  problem: boolean;
+}
+
 export function Library({
   active,
   store,
@@ -161,9 +166,23 @@ export function Library({
   const [filterMenu, setFilterMenu] = useState<MenuAnchor | null>(null);
   const [searching, setSearching] = useState(query.q !== "");
   const [deleting, setDeleting] = useState<FileMetadata[] | null>(null);
+  const deletingRef = useRef(deleting);
+  deletingRef.current = deleting;
   const [choosing, setChoosing] = useState<File[] | null>(null);
   const [dragging, setDragging] = useState(false);
-  const [toast, setToast] = useState<string | null>(null);
+  const [toast, setToast] = useState<Toast | null>(null);
+  // What went wrong is not covered up by what went well.
+  const say = useCallback(
+    (text: string) =>
+      setToast((current) =>
+        current?.problem ? current : { text, problem: false },
+      ),
+    [],
+  );
+  const warn = useCallback(
+    (text: string) => setToast({ text, problem: true }),
+    [],
+  );
   const [people, setPeople] = useState<PublicUser[]>(
     () => cache.get<{ users: PublicUser[] }>("/api/users")?.users ?? [],
   );
@@ -186,14 +205,11 @@ export function Library({
           store.put(file);
           void store.loadSummary(queryRef.current.mine);
         },
-        () => {
-          void store.load(queryRef.current, { maximumAgeMs: 0 });
-          void store.loadSummary(queryRef.current.mine);
-        },
+        () => store.lookForNew(() => queryRef.current),
       ),
   );
   useEffect(() => {
-    const stopListening = onSessionReplaced(() => queue.cancel());
+    const stopListening = onSessionReplaced(() => queue.stop());
     return () => {
       stopListening();
       queue.dispose();
@@ -242,7 +258,8 @@ export function Library({
     if (!active) return;
     const refresh = () => {
       if (document.visibilityState === "hidden") return;
-      void store.load(query);
+      // Both events can come at once, and one look is enough for them.
+      void store.load(query, { maximumAgeMs: 500 });
       void store.loadSummary(query.mine);
       if (selected) void store.recheck(selected);
     };
@@ -413,7 +430,7 @@ export function Library({
           go(query, { replace: true });
           return;
         }
-        setToast("Couldn't open the file. Trying again.");
+        warn("Couldn't open the file. Trying again.");
         retry = setTimeout(() => setAttempt((count) => count + 1), 3_000);
       });
     let retry: ReturnType<typeof setTimeout> | undefined;
@@ -421,7 +438,7 @@ export function Library({
       request.abort();
       clearTimeout(retry);
     };
-  }, [active, selected, listed, attempt, go, query]);
+  }, [active, selected, listed, attempt, go, query, warn]);
 
   const at = file ? ordered.findIndex((each) => each.id === file.id) : -1;
   const previous = at > 0 ? ordered[at - 1]! : null;
@@ -467,8 +484,19 @@ export function Library({
 
   useEffect(() => {
     if (!toast) return;
-    const timer = setTimeout(() => setToast(null), 3_500);
-    return () => clearTimeout(timer);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    // Time spent in another tab doesn't count, since nobody saw it there.
+    const count = () => {
+      clearTimeout(timer);
+      if (document.visibilityState !== "hidden")
+        timer = setTimeout(() => setToast(null), toast.problem ? 5_000 : 3_500);
+    };
+    count();
+    document.addEventListener("visibilitychange", count);
+    return () => {
+      clearTimeout(timer);
+      document.removeEventListener("visibilitychange", count);
+    };
   }, [toast]);
 
   const canManage = useCallback(
@@ -493,12 +521,12 @@ export function Library({
       try {
         await navigator.clipboard.writeText(links.join("\n"));
         if (!quiet)
-          setToast(
+          say(
             files.length === 1 ? "Link copied" : `${files.length} links copied`,
           );
         return true;
       } catch {
-        setToast(
+        warn(
           files.length === 1
             ? `Couldn't copy. The link is ${links[0]}`
             : "Couldn't copy the links",
@@ -506,17 +534,17 @@ export function Library({
         return false;
       }
     },
-    [],
+    [say, warn],
   );
 
   const report = useCallback(
     (work: Promise<string | null>) => {
       void work.then((problem) => {
-        if (problem) setToast(problem);
+        if (problem) warn(problem);
         void store.loadSummary(query.mine);
       });
     },
-    [store, query.mine],
+    [store, query.mine, warn],
   );
   const applyAccess = useCallback(
     (files: FileMetadata[], visibility: Visibility) =>
@@ -729,11 +757,15 @@ export function Library({
   useEffect(() => {
     if (!active) return;
     let depth = 0;
+    let last: Node | null = null;
     const carriesFiles = (event: DragEvent) =>
       event.dataTransfer?.types.includes("Files") ?? false;
     const enter = (event: DragEvent) => {
       if (!carriesFiles(event)) return;
       event.preventDefault();
+      // A picture that was replaced under the pointer is never left.
+      if (last && !last.isConnected) depth -= 1;
+      last = event.target as Node;
       depth += 1;
       setDragging(!deleting);
     };
@@ -759,7 +791,7 @@ export function Library({
         item.webkitGetAsEntry()?.isDirectory ? [] : (item.getAsFile() ?? []),
       );
       if (files.length < dropped.length)
-        setToast("Folders can't be uploaded. Drop the files inside instead.");
+        warn("Folders can't be uploaded. Drop the files inside instead.");
       // More can be dropped while the first ones are being named.
       if (files.length > 0)
         setChoosing((current) => [...(current ?? []), ...files]);
@@ -774,7 +806,7 @@ export function Library({
       window.removeEventListener("dragleave", leave);
       window.removeEventListener("drop", drop);
     };
-  }, [active, deleting]);
+  }, [active, deleting, warn]);
 
   /* ---- drawing ---- */
 
@@ -815,6 +847,8 @@ export function Library({
   const menuFiles = menu ? filesFor(menu.ids) : [];
   const menuManaged = menuFiles.filter(canManage);
   const count = menuFiles.length;
+  // Its files can go while it is open. Unseen, it would hold every shortcut.
+  if (menu && count === 0) setMenu(null);
   const ownerName = (each: FileMetadata): string | null => {
     if (!each.owner_id) return null;
     if (each.owner_id === user.id) return user.username;
@@ -1491,8 +1525,8 @@ export function Library({
                 <MenuItem
                   onSelect={() => {
                     navigator.clipboard.writeText(file.sha256).then(
-                      () => setToast("SHA-256 copied"),
-                      () => setToast("Couldn't copy the SHA-256"),
+                      () => say("SHA-256 copied"),
+                      () => warn("Couldn't copy the SHA-256"),
                     );
                     setMenu(null);
                   }}
@@ -1529,6 +1563,11 @@ export function Library({
           onDelete={async () => {
             const problem = await deleteFiles(store, deleting);
             void store.loadSummary(query.mine);
+            // Back can have left the page, and this dialog with it.
+            if (deletingRef.current !== deleting) {
+              if (problem) warn(problem);
+              return problem;
+            }
             if (problem) return problem;
             const gone = new Set(deleting.map((each) => each.id));
             const from = visible.findIndex((each) => gone.has(each.id));
@@ -1568,7 +1607,7 @@ export function Library({
       ) : null}
       {toast ? (
         <div className="toast" role="status">
-          {toast}
+          {toast.text}
         </div>
       ) : null}
     </>

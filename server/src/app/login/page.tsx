@@ -11,6 +11,10 @@ export default async function LoginPage({
 }) {
   const params = await searchParams;
   return (
-    <SignIn next={first(params.next)} expired={first(params.expired) === "1"} />
+    <SignIn
+      next={first(params.next)}
+      expired={first(params.expired) === "1"}
+      unsaved={first(params.unsaved) === "1"}
+    />
   );
 }

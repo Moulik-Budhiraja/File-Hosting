@@ -73,7 +73,8 @@ export function TagPicker({
           if (event.key !== "Enter" || !typed) return;
           event.preventDefault();
           if (exists) toggle(found[0]?.name ?? typed);
-          else if (!problem) onChange("add", typed);
+          else if (problem) return;
+          else onChange("add", typed);
           setText("");
         }}
       />

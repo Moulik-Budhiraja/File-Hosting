@@ -46,12 +46,12 @@ function edit(
         const current = await apiFetch<FileMetadata>(path);
         confirm(current);
         if (went(current)) return null;
-        if (refused) return `${GONE} Nothing was changed.`;
+        if (refused) return GONE;
         if (saidSo(error)) return "The change didn't go through. Try again.";
       } catch (failure) {
         if (isApiError(failure) && failure.status === 404) {
           store.forget(file.id);
-          return `${GONE} Nothing was changed.`;
+          return GONE;
         }
       }
       store.lookAgain(file.id);
@@ -86,17 +86,17 @@ export async function setAccess(
 ): Promise<string | null> {
   return outcome(
     await Promise.all(
-      files
-        .filter((file) => file.visibility !== visibility)
-        .map((file) =>
-          edit(
-            store,
-            file,
-            { visibility },
-            (each) => ({ ...each, visibility }),
-            (current) => current.visibility === visibility,
-          ),
+      // Every one of them, also those that seem to have it already. They can
+      // have been changed elsewhere since.
+      files.map((file) =>
+        edit(
+          store,
+          file,
+          { visibility },
+          (each) => ({ ...each, visibility }),
+          (current) => current.visibility === visibility,
         ),
+      ),
     ),
     "changed",
   );

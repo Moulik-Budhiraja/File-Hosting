@@ -42,15 +42,15 @@ function messageFrom(body: string): string | null {
   }
 }
 
-const running = new Set<UploadQueue>();
+/** Those with uploads that are not stored, or not known to be. */
+const unfinished = new Set<UploadQueue>();
 
-export function uploadsAreRunning(): boolean {
-  return running.size > 0;
+export function uploadsAreUnfinished(): boolean {
+  return unfinished.size > 0;
 }
 
-/** Stops every upload before leaving the page, which would lose them anyway. */
-export function stopUploads(): void {
-  for (const queue of [...running]) queue.cancel();
+export function uploadsAreRunning(): boolean {
+  return [...unfinished].some((queue) => queue.active);
 }
 
 /** Sends files a few at a time and reports progress as they go. */
@@ -62,7 +62,7 @@ export class UploadQueue {
 
   constructor(
     private readonly onStored: (file: FileMetadata) => void,
-    /** The answer was lost, so the file may or may not be there. */
+    /** An upload ended without an answer, so its file may be there. */
     private readonly onUnsure: () => void,
   ) {}
 
@@ -75,8 +75,8 @@ export class UploadQueue {
 
   private commit(uploads: readonly Upload[]): void {
     this.uploads = uploads;
-    if (this.active) running.add(this);
-    else running.delete(this);
+    if (uploads.some((upload) => upload.state !== "done")) unfinished.add(this);
+    else unfinished.delete(this);
     for (const listener of this.listeners) listener();
   }
 
@@ -128,8 +128,15 @@ export class UploadQueue {
     this.pump();
   }
 
-  /** Stops what is left. Files already stored stay stored. */
+  /** Stops what is left. Files already stored stay stored, and one that was
+   * on its way can still turn out to be. */
   cancel(): void {
+    const sending = this.requests.size > 0;
+    this.stop();
+    if (sending) this.onUnsure();
+  }
+
+  stop(): void {
     const requests = [...this.requests.values()];
     this.commit(
       this.uploads.filter(
@@ -219,7 +226,7 @@ export class UploadQueue {
   }
 
   dispose(): void {
-    running.delete(this);
+    unfinished.delete(this);
     const requests = [...this.requests.values()];
     this.requests.clear();
     for (const request of requests) request.abort();

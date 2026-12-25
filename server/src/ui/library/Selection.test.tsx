@@ -369,9 +369,9 @@ describe("changing many files", () => {
     expect(fileLink("a").textContent).toContain("Only you and admins");
     slow.release();
     await settle();
-    expect(patches(server)).toEqual([
-      [server.files[0]!.id, { visibility: "private" }],
-    ]);
+    expect(patches(server)).toEqual(
+      server.files.map(({ id }) => [id, { visibility: "private" }]),
+    );
   });
 
   test("deleting needs the number typed, and a second try finishes the rest", async () => {

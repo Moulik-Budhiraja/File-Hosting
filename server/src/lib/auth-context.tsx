@@ -177,8 +177,6 @@ export function AuthProvider({
   const report = useCallback((reason: UnauthenticatedReason) => {
     if (reportedRef.current) return;
     reportedRef.current = true;
-    // Nobody is signed in, so what was still waiting to be sent ends here.
-    settleSession({ replaced: true });
     onUnauthenticatedRef.current(reason);
   }, []);
 
@@ -229,6 +227,7 @@ export function AuthProvider({
           hasIdentityRef.current = true;
           setMe(result);
           setStale(false);
+          setFailed(false);
         } catch (error) {
           if (!mountedRef.current || session !== sessionRef.current) return;
           if (isApiError(error) && error.status === 401) {
@@ -384,6 +383,8 @@ export function AuthProvider({
       }
       // 401 = the session is verifiably dead; treat as signed out.
     }
+    // What was not sent yet was asked about before.
+    settleSession({ replaced: true });
     clearSessionMarker();
     // Tell every other tab the session is gone.
     publishSessionChange();

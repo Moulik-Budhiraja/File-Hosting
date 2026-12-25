@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { act, useState } from "react";
 import { afterEach, expect, test, vi } from "vitest";
 
-import { apiFetch, onSessionReplaced } from "@/lib/api";
+import { apiFetch } from "@/lib/api";
 import { AuthProvider, SESSION_MARKER_KEY, useAuth } from "@/lib/auth-context";
 import {
   publishSessionChange,
@@ -726,27 +726,3 @@ test.each([
     expect(screen.queryByText(/signed in as/)).toBeNull();
   },
 );
-
-test("an ended session drops what was waiting to be sent before the page leaves", async () => {
-  let live = true;
-  vi.stubGlobal(
-    "fetch",
-    vi.fn(async (url: string) =>
-      live && url === "/api/auth/me"
-        ? meResponse("member", "member-a")
-        : errorResponse(401, "unauthorized"),
-    ),
-  );
-  const order: string[] = [];
-  const stop = onSessionReplaced(() => order.push("dropped"));
-  render(
-    <AuthProvider onUnauthenticated={() => order.push("left")}>
-      <UserScopedStateProbe />
-    </AuthProvider>,
-  );
-  await screen.findByText("viewer member-a · member");
-  live = false;
-  void apiFetch("/api/files");
-  await waitFor(() => expect(order).toEqual(["dropped", "left"]));
-  stop();
-});

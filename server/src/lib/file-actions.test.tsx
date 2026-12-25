@@ -28,7 +28,7 @@ afterEach(() => {
 });
 
 describe("access", () => {
-  test("shows at once and is sent once, only for files that differ", async () => {
+  test("shows at once and is sent once for every file", async () => {
     const [open, closed] = [
       makeFile("a.zip"),
       makeFile("b.zip", { visibility: "private" }),
@@ -41,6 +41,7 @@ describe("access", () => {
     expect(await work).toBeNull();
     expect(server.sent("PATCH").map(({ url, body }) => [url, body])).toEqual([
       [path(open), { visibility: "private" }],
+      [path(closed), { visibility: "private" }],
     ]);
   });
 
@@ -195,7 +196,7 @@ describe("access", () => {
     const { server, store, names } = await start([gone, kept]);
     server.files = [kept];
     expect(await setAccess(store, [gone], "private")).toBe(
-      "This file no longer exists or you don't have access. Nothing was changed.",
+      "This file no longer exists or you don't have access.",
     );
     expect(names()).toEqual(["kept.zip"]);
     server.files = [gone, kept];

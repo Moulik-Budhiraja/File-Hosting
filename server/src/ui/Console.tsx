@@ -22,7 +22,7 @@ import {
   TIME_ZONE_COOKIE,
   type ConsoleData,
 } from "@/lib/console-data";
-import { LibraryStore } from "@/lib/library-store";
+import { changesAreUnsaved, LibraryStore } from "@/lib/library-store";
 import {
   currentHref,
   InitialHrefContext,
@@ -31,8 +31,8 @@ import {
   useHref,
 } from "@/lib/location";
 import { ResponseCache, ResponseCacheContext } from "@/lib/response-cache";
-import { stopUploads } from "@/lib/uploads";
-import { onSessionReplaced } from "@/lib/api";
+import { uploadsAreUnfinished } from "@/lib/uploads";
+import { onSessionReplaced, settleSession } from "@/lib/api";
 
 import {
   AdminGate,
@@ -253,7 +253,10 @@ export function Console({ data }: { data: ConsoleData }) {
         reason === "signed-out" && !signedOut ? withoutTask(here) : here;
       const params = new URLSearchParams({ next });
       if (reason === "session-expired") params.set("expired", "1");
-      stopUploads();
+      if (uploadsAreUnfinished() || changesAreUnsaved())
+        params.set("unsaved", "1");
+      // Nobody is signed in, so what was still waiting to be sent ends here.
+      settleSession({ replaced: true });
       page.leaveTo(`/login?${params.toString()}`);
     },
     [signedOut],
