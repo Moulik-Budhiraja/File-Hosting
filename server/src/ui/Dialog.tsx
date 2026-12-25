@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
 interface DialogProps {
@@ -33,14 +33,18 @@ export function Dialog({
   const titleId = useId();
   const [mounted, setMounted] = useState(false);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     setMounted(true);
   }, []);
 
   // Coordinate modality and focus in one lifecycle so teardown always makes
   // the invoking subtree interactive before restoring focus. Only attributes
   // this instance set are removed, so nested dialogs unwind correctly.
-  useEffect(() => {
+  //
+  // It all happens before the dialog is painted: on a busy machine a key can
+  // be pressed right after it shows, and has to reach it.
+  const leaveRef = useRef<(() => void) | null>(null);
+  useLayoutEffect(() => {
     if (!mounted) return;
     const previous = document.activeElement as HTMLElement | null;
     const overlay = overlayRef.current;
@@ -61,7 +65,7 @@ export function Dialog({
       // A close button in the title is no place to start from.
       (first?.closest(".dialog-header") ? panel : (first ?? panel)).focus();
     }
-    return () => {
+    leaveRef.current = () => {
       for (const element of touched) {
         element.removeAttribute("inert");
         element.removeAttribute("aria-hidden");
@@ -69,6 +73,16 @@ export function Dialog({
       previous?.focus?.();
     };
   }, [mounted]);
+
+  // Leaving waits until the page is up to date, because the control that gets
+  // the focus back may have been disabled while the dialog was open.
+  useEffect(
+    () => () => {
+      leaveRef.current?.();
+      leaveRef.current = null;
+    },
+    [],
+  );
 
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
@@ -80,7 +94,7 @@ export function Dialog({
   // panel are handled by the panel's own handler, so skip them here —
   // React delegates at the document, so stopPropagation alone cannot
   // prevent a double fire.
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!mounted) return;
     const onDocumentKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Escape") return;

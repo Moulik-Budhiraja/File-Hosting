@@ -2342,8 +2342,9 @@ html:has(.viewer) {
   }
 }
 
-@media (max-width: 359px) {
+/* The least there may be; they grow to fill the bar. */
+@media (max-width: 430px) {
   .viewer-middle .segment:not(.viewer-looks *) {
-    padding: 0 6px;
+    padding: 0 4px;
   }
 }

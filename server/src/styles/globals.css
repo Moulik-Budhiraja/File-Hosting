@@ -581,6 +581,8 @@ select.input {
   inset: 0;
   z-index: 70;
   display: grid;
+  /* A field is as wide as its letters unless something holds it. */
+  grid-template-columns: minmax(0, 1fr);
   place-items: center;
   padding: 24px;
   background: var(--scrim);
@@ -945,6 +947,7 @@ body:has(.dialog-overlay) .console .toast {
 
   .segment {
     position: relative;
+    padding: 0 8px;
     border-radius: 18px;
   }
 

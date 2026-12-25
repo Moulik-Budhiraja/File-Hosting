@@ -267,6 +267,15 @@ test("search and upload are one tap away", async ({ page }) => {
   const sheet = page.getByRole("dialog", { name: "Upload 1 file" });
   await expect(sheet).toBeInViewport({ ratio: 1 });
   await expectNoSidewaysScroll(page, "the upload sheet");
+  // Letters are wider on some phones, and some phones are narrower.
+  await sheet.getByLabel(/^Name for /u).evaluate((field) => {
+    (field as HTMLInputElement).size = 60;
+  });
+  for (const width of [320, 360, 375, 390]) {
+    await page.setViewportSize({ width, height: 844 });
+    expect((await sheet.boundingBox())!.width).toBe(width);
+    await expectNoSidewaysScroll(page, `the upload sheet at ${width}`);
+  }
   await sheet.getByRole("button", { name: "Cancel" }).tap();
   await expect(sheet).toHaveCount(0);
 });
