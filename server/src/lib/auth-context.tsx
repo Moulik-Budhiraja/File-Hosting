@@ -10,7 +10,15 @@ import {
   useState,
 } from "react";
 
-import { apiFetch, isApiError, onForbidden, onUnauthorized } from "@/lib/api";
+import {
+  apiFetch,
+  doubtSession,
+  isApiError,
+  onForbidden,
+  onUnauthorized,
+  settleSession,
+} from "@/lib/api";
+import { claimHistory, currentHref, navigate, splitHref } from "@/lib/location";
 import {
   safeStorageGet,
   safeStorageRemove,
@@ -37,6 +45,8 @@ const USER_SCOPED_TASK_PARAMS = [
   "q",
   "name",
   "tag",
+  "untagged",
+  "kind",
   "visibility",
   "archive",
   "scope",
@@ -55,6 +65,9 @@ const BACKGROUND_REFRESH_MIN_INTERVAL_MS = 30_000;
 // poll while the tab is visible. Real transitions propagate immediately
 // via the session-change signal.
 const SESSION_POLL_INTERVAL_MS = 60_000;
+
+// Everything else may be waiting to hear who is signed in.
+const CHECK_TIMEOUT_MS = 15_000;
 
 export function markSessionActive(): void {
   safeStorageSet(SESSION_MARKER_KEY, "1");
@@ -84,18 +97,26 @@ function writeScopedIdentity(identity: string): void {
   }
 }
 
-function clearUserScopedTaskUrl(): void {
-  const params = new URLSearchParams(window.location.search);
-  let changed = false;
-  for (const name of USER_SCOPED_TASK_PARAMS) {
-    if (!params.has(name)) continue;
-    params.delete(name);
-    changed = true;
-  }
-  if (!changed) return;
+/** An address without what its last person looked for or had open. */
+export function withoutTask(href: string): string {
+  const [address, ...hash] = href.split(/(?=#)/u);
+  const { path, params } = splitHref(address!);
+  const had = params.size;
+  for (const name of USER_SCOPED_TASK_PARAMS) params.delete(name);
+  if (params.size === had) return href;
   const search = params.toString();
-  const target = `${window.location.pathname}${search ? `?${search}` : ""}${window.location.hash}`;
-  window.history.replaceState(null, "", target);
+  return [search ? `${path}?${search}` : path, ...hash].join("");
+}
+
+/** Whether this tab last showed someone else, or the same person as another
+ * role. */
+export function isNewHere(user: PublicUser): boolean {
+  const last = readScopedIdentity();
+  return last !== null && last !== `${user.id}:${user.role}`;
+}
+
+function clearUserScopedTaskUrl(): void {
+  navigate(withoutTask(currentHref()), { replace: true });
 }
 
 export interface SignOutResult {
@@ -116,13 +137,19 @@ const AuthContext = createContext<AuthContextValue | null>(null);
 interface AuthProviderProps {
   children: React.ReactNode;
   onUnauthenticated: (reason: UnauthenticatedReason) => void;
+  /** Identity the server rendered this page for, when it could tell. */
+  initial?: MeResponse | null;
+  /** The server is certain this request had no session. */
+  signedOut?: boolean;
 }
 
 export function AuthProvider({
   children,
   onUnauthenticated,
+  initial = null,
+  signedOut = false,
 }: AuthProviderProps) {
-  const [me, setMe] = useState<MeResponse | null>(null);
+  const [me, setMe] = useState<MeResponse | null>(initial);
   const [failed, setFailed] = useState(false);
   const [stale, setStale] = useState(false);
   const hasIdentityRef = useRef(false);
@@ -134,6 +161,8 @@ export function AuthProvider({
     promise: Promise<void>;
   } | null>(null);
   const lastRefreshRef = useRef(0);
+  // Counts sign-ins and sign-outs heard from other tabs.
+  const sessionRef = useRef(0);
   const onUnauthenticatedRef = useRef(onUnauthenticated);
   onUnauthenticatedRef.current = onUnauthenticated;
 
@@ -141,6 +170,7 @@ export function AuthProvider({
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      settleSession({ replaced: false });
     };
   }, []);
 
@@ -160,15 +190,18 @@ export function AuthProvider({
         if (probe || !current.probe) return current.promise;
         await current.promise;
       }
+      const session = sessionRef.current;
       const task = (async () => {
         try {
           const result = await apiFetch<MeResponse>(
             probe ? "/api/auth/me?probe=1" : "/api/auth/me",
             {
               skipUnauthorizedHandler: true,
+              whoever: true,
+              signal: AbortSignal.timeout(CHECK_TIMEOUT_MS),
             },
           );
-          if (!mountedRef.current) return;
+          if (!mountedRef.current || session !== sessionRef.current) return;
           if (!result.user) {
             // Legacy service credentials never reach the browser session flow.
             report("signed-out");
@@ -183,13 +216,20 @@ export function AuthProvider({
             // derived from another user's task state can be issued.
             clearUserScopedTaskUrl();
           }
+          // What the last person started and has not been sent yet ends here.
+          settleSession({
+            replaced:
+              hasIdentityRef.current && previousIdentity !== nextIdentity,
+          });
           identityRef.current = nextIdentity;
           writeScopedIdentity(nextIdentity);
+          if (claimHistory(nextIdentity)) clearUserScopedTaskUrl();
           hasIdentityRef.current = true;
           setMe(result);
           setStale(false);
+          setFailed(false);
         } catch (error) {
-          if (!mountedRef.current) return;
+          if (!mountedRef.current || session !== sessionRef.current) return;
           if (isApiError(error) && error.status === 401) {
             report(hadSession() ? "session-expired" : "signed-out");
           } else if (hasIdentityRef.current) {
@@ -216,13 +256,51 @@ export function AuthProvider({
 
   const refresh = useCallback(() => refreshWithMode(false), [refreshWithMode]);
 
-  const probe = useCallback(() => refreshWithMode(true), [refreshWithMode]);
-
-  useEffect(() => {
+  /** Another tab changed who is signed in. An answer already on its way may
+   * still be about the last person, so it is not waited for. */
+  const restart = useCallback(() => {
+    sessionRef.current += 1;
+    inflightRef.current = null;
+    doubtSession(refresh);
     void refresh();
   }, [refresh]);
 
-  useEffect(() => onUnauthorized(() => report("session-expired")), [report]);
+  const probe = useCallback(() => refreshWithMode(true), [refreshWithMode]);
+
+  // The server already answered "who is this" for the page it rendered.
+  const initialRef = useRef({ initial, signedOut });
+  useEffect(() => {
+    const { initial: known, signedOut: noSession } = initialRef.current;
+    initialRef.current = { initial: null, signedOut: false };
+    if (noSession) {
+      report(hadSession() ? "session-expired" : "signed-out");
+      return;
+    }
+    if (!known?.user) {
+      void refresh();
+      return;
+    }
+    const identity = `${known.user.id}:${known.role}`;
+    const previousIdentity = readScopedIdentity();
+    const wasOther = claimHistory(identity);
+    if (wasOther || (previousIdentity && previousIdentity !== identity))
+      clearUserScopedTaskUrl();
+    identityRef.current = identity;
+    writeScopedIdentity(identity);
+    hasIdentityRef.current = true;
+    lastRefreshRef.current = Date.now();
+    markSessionActive();
+  }, [refresh, report]);
+
+  // Signing out on another tab takes the marker away before that is heard of
+  // here.
+  useEffect(
+    () =>
+      onUnauthorized(() =>
+        report(hadSession() ? "session-expired" : "signed-out"),
+      ),
+    [report],
+  );
 
   // Authoritative 403s mean the server disagrees with the rendered role —
   // refresh the identity before any further privileged rendering/fan-out.
@@ -232,7 +310,17 @@ export function AuthProvider({
   // publish a changing session version through storage + BroadcastChannel.
   // Refresh immediately — a "recent" identity read is exactly what a
   // possible account switch invalidates, so no interval guard here.
-  useEffect(() => subscribeSessionChange(() => void refresh()), [refresh]);
+  useEffect(() => subscribeSessionChange(restart), [restart]);
+
+  // A browser can bring back a whole page as it was left, which may have been
+  // before someone signed out.
+  useEffect(() => {
+    const onShow = (event: PageTransitionEvent) => {
+      if (event.persisted) window.location.reload();
+    };
+    window.addEventListener("pageshow", onShow);
+    return () => window.removeEventListener("pageshow", onShow);
+  }, []);
 
   // Low-frequency bounded poll: catches cookie changes that had no
   // coordinated signal at all. Paused while hidden (the visibilitychange
@@ -269,9 +357,7 @@ export function AuthProvider({
       if (document.visibilityState === "visible") backgroundRefresh();
     };
     const onStorage = (event: StorageEvent) => {
-      if (event.key === null || event.key === SESSION_MARKER_KEY) {
-        void refresh();
-      }
+      if (event.key === null || event.key === SESSION_MARKER_KEY) restart();
     };
     window.addEventListener("focus", onFocus);
     document.addEventListener("visibilitychange", onVisibility);
@@ -281,7 +367,7 @@ export function AuthProvider({
       document.removeEventListener("visibilitychange", onVisibility);
       window.removeEventListener("storage", onStorage);
     };
-  }, [refresh]);
+  }, [refresh, restart]);
 
   const signOut = useCallback(async (): Promise<SignOutResult> => {
     try {
@@ -297,6 +383,8 @@ export function AuthProvider({
       }
       // 401 = the session is verifiably dead; treat as signed out.
     }
+    // What was not sent yet was asked about before.
+    settleSession({ replaced: true });
     clearSessionMarker();
     // Tell every other tab the session is gone.
     publishSessionChange();
@@ -325,11 +413,14 @@ export function AuthProvider({
   }
 
   if (!me?.user) {
+    // Shown only when the server could not say who this is.
     return (
       <main className="page-fallback">
-        <p className="muted" role="status">
-          loading session…
-        </p>
+        {signedOut ? null : (
+          <p className="muted" role="status">
+            Loading…
+          </p>
+        )}
       </main>
     );
   }
@@ -347,8 +438,10 @@ export function AuthProvider({
     >
       {stale ? (
         <p className="stale-banner" role="status">
-          Session info couldn&apos;t be refreshed — showing the last known
-          state.{" "}
+          <span>
+            Session info couldn&apos;t be refreshed, showing the last known
+            state.
+          </span>
           <button
             type="button"
             className="link-button"

@@ -1,5 +1,6 @@
 import { readFile } from "node:fs/promises";
 import path from "node:path";
+import { setImmediate, setTimeout } from "node:timers/promises";
 
 const FALLBACK_ORIGIN = "https://files.moulik.dev";
 const CSP =
@@ -33,28 +34,38 @@ function unavailablePage(publicUrl?: string): Buffer {
 <meta name="twitter:image:alt" content="File unavailable">
 <link rel="canonical" href="${origin}">
 <title>File unavailable</title><style>
-body{margin:0;display:grid;place-items:center;min-height:100vh;background:#101214;color:#E8EAED;font:14px/20px ui-sans-serif,system-ui,sans-serif}
-main{max-width:420px;padding:24px;text-align:center}
-.brand{font-weight:600;color:#E8EAED;margin:0 0 20px}
-.code{font-family:ui-monospace,monospace;font-size:12px;letter-spacing:.09em;color:#828C94}
-h1{font-size:16px;font-weight:600;margin:8px 0}
-p{color:#A9B1B9;margin:0}
-a{display:inline-block;margin-top:20px;padding:8px 14px;border:1px solid #394047;border-radius:6px;color:#E8EAED;text-decoration:none}
-a:focus-visible{outline:2px solid #E8EAED;outline-offset:2px}
-</style></head><body><main><p class="brand">fs-server</p><p class="code">404 · NOT FOUND</p><h1>This link doesn't exist or you don't have access.</h1><a href="/login?next=referrer">Sign in</a></main></body></html>`);
+:root{color-scheme:light dark;--ground:#ffffff;--button:#e3e3e6;--button-hover:#d9d9dd;--ink:#1d1d1f;--accent:#0071e3}
+@media (prefers-color-scheme:dark){:root{--ground:#262628;--button:#3a3a3d;--button-hover:#454548;--ink:#f5f5f7;--accent:#0a6fd8}}
+body{margin:0;display:grid;place-items:center;min-height:100vh;min-height:100dvh;background:var(--ground);color:var(--ink);font:400 15px/20px -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;-webkit-font-smoothing:antialiased}
+main{padding:24px;text-align:center}
+h1{margin:0;font-size:20px;line-height:26px;font-weight:700;letter-spacing:-.01em;text-wrap:balance}
+a{display:inline-flex;align-items:center;min-height:38px;margin-top:20px;padding:0 16px;border-radius:10px;background:var(--button);color:var(--ink);font-weight:600;text-decoration:none}
+a:hover{background:var(--button-hover)}
+a:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+@media (max-width:768px),(pointer:coarse){a{min-height:44px}}
+@media (forced-colors:active){a{border:1px solid CanvasText}a:focus-visible{outline-color:Highlight}}
+</style></head><body><main><h1>This link doesn't exist or you don't have access.</h1><a href="/login?next=referrer">Sign in</a></main></body></html>`);
   pageCache.set(origin, page);
   return page;
 }
 let imagePromise: Promise<Buffer> | undefined;
-export const UNAVAILABLE_TIMING_FLOOR_MS = 2_350;
+export const UNAVAILABLE_TIMING_FLOOR_MS = 150;
 
+/**
+ * Holds every unavailable answer until the same moment, so its timing says
+ * nothing about the cause. Work that overruns waits for the next step.
+ */
 export async function settleUnavailableTiming(
   startedAt: number,
 ): Promise<void> {
-  const remaining =
-    UNAVAILABLE_TIMING_FLOOR_MS - (performance.now() - startedAt);
-  if (remaining > 0)
-    await new Promise((resolve) => setTimeout(resolve, remaining));
+  const elapsed = performance.now() - startedAt;
+  const steps = Math.max(1, Math.ceil(elapsed / UNAVAILABLE_TIMING_FLOOR_MS));
+  const settlesAt = startedAt + steps * UNAVAILABLE_TIMING_FLOOR_MS;
+  const remaining = settlesAt - performance.now();
+  if (remaining > 2) await setTimeout(remaining - 2);
+  // Timers drop fractions of a millisecond, which would let the original
+  // difference through. The last stretch is timed exactly.
+  while (performance.now() < settlesAt) await setImmediate();
 }
 
 function commonHeaders(contentType: string, length: number): Headers {

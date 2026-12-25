@@ -51,15 +51,15 @@ test("a committed user create with a lost response reconciles to one user with a
     await route.continue();
   });
 
-  await page.getByRole("button", { name: "New user" }).click();
-  const form = page.getByRole("dialog", { name: "New user" });
+  await page.getByRole("button", { name: "Add person" }).click();
+  const form = page.getByRole("dialog", { name: "Add person" });
   await form.getByLabel("Username").fill("ambig-created-user");
-  await form.getByRole("button", { name: "Create user" }).click();
+  await form.getByRole("button", { name: "Add person" }).click();
 
   // Truthful completion: the show-once dialog appears with the retained
   // candidate password; no absolute negative claim was shown.
   const dialog = page.getByRole("dialog", {
-    name: /User created — ambig-created-user/,
+    name: "Password for ambig-created-user",
   });
   await expect(dialog).toBeVisible();
   await expect(page.getByText(/nothing was changed/i)).toHaveCount(0);
@@ -117,10 +117,8 @@ test("a committed password reset with a lost response reconciles and shows the a
     await route.continue();
   });
 
-  const row = page.getByRole("row", { name: /ambig-reset-target/ });
-  await row
-    .getByRole("button", { name: "Reset password for ambig-reset-target" })
-    .click();
+  await page.getByRole("button", { name: "ambig-reset-target" }).click();
+  await page.getByRole("button", { name: "Reset password" }).click();
   await page
     .getByRole("dialog", { name: /Reset password for ambig-reset-target\?/ })
     .getByRole("button", { name: "Reset password", exact: true })
@@ -129,7 +127,7 @@ test("a committed password reset with a lost response reconciles and shows the a
   // The reconciled retry applies nothing further and the ORIGINAL
   // candidate is shown once, truthfully.
   const dialog = page.getByRole("dialog", {
-    name: /Password reset — ambig-reset-target/,
+    name: "Password for ambig-reset-target",
   });
   await expect(dialog).toBeVisible();
   await expect(page.getByText(/nothing was changed/i)).toHaveCount(0);
@@ -187,9 +185,8 @@ test("a committed status change with a lost response reconciles against the dire
   });
 
   const row = page.getByRole("row", { name: /ambig-status-target/ });
-  await row
-    .getByRole("button", { name: /Disable ambig-status-target/ })
-    .click();
+  await row.getByRole("button", { name: "ambig-status-target" }).click();
+  await page.getByRole("button", { name: "Disable account" }).click();
   const confirm = page.getByRole("dialog", {
     name: "Disable ambig-status-target?",
   });
@@ -205,6 +202,7 @@ test("a committed status change with a lost response reconciles against the dire
   await confirm.getByRole("button", { name: "Disable account" }).click();
   await expect(confirm).toBeHidden();
   await expect(page.getByText("Account disabled.")).toBeVisible();
+  await expect(row).toContainText("Member, disabled");
   await expect(page.getByText(/nothing was changed/i)).toHaveCount(0);
 
   // Server truth: the account is disabled.

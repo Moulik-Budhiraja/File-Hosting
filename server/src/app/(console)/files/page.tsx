@@ -1,12 +1,12 @@
-"use client";
+import { loadConsole } from "@/server/console/load";
+import { Console } from "@/ui/Console";
 
-import { ConsolePage } from "@/ui/ConsoleShell";
-import { FilesBrowser } from "@/ui/FilesBrowser";
+export const dynamic = "force-dynamic";
 
-export default function FilesPage() {
-  return (
-    <ConsolePage active="files" title="Files">
-      <FilesBrowser />
-    </ConsolePage>
-  );
+export default async function Page({
+  searchParams,
+}: {
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
+}) {
+  return <Console data={await loadConsole("files", await searchParams)} />;
 }

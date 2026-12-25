@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 
-import { ensureUser, nextAddress } from "./helpers";
+import { ensureUser, expectFilesOf, nextAddress } from "./helpers";
 
 // Login ambiguity: when the login POST commits but its response is lost,
 // the client may still hold the session cookie (headers can land while
@@ -53,7 +53,11 @@ test("a committed login whose response is lost reconciles through /api/auth/me a
   // sanitizer to the requested task.
   await page.waitForURL((url) => url.pathname === "/keys");
   expect(new URL(page.url()).searchParams.get("q")).toBe("task");
-  await expect(page.getByText(user.username).first()).toBeVisible();
+  await expect(page.getByRole("heading", { name: "API keys" })).toBeVisible();
+  const me = await context.request.get("/api/auth/me");
+  expect(
+    ((await me.json()) as { user: { username: string } }).user,
+  ).toMatchObject({ username: user.username });
   expect(errors).toEqual([]);
 });
 
@@ -233,5 +237,5 @@ test("a lost login response with a definitive different cookie session names tha
   await page.getByLabel("Password").fill(intended.password);
   await page.getByRole("button", { name: "Sign in" }).click();
   await page.waitForURL((url) => url.pathname === "/files");
-  await expect(page.getByText(intended.username).first()).toBeVisible();
+  await expectFilesOf(page, intended.username);
 });

@@ -39,10 +39,35 @@ export interface FileMetadata {
   updated_at: string;
 }
 
+export const FILE_KINDS = ["image", "video", "other"] as const;
+export type FileKind = (typeof FILE_KINDS)[number];
+
+export interface ImageSize {
+  width: number;
+  height: number;
+}
+
+export interface TagSummary {
+  name: string;
+  count: number;
+  bytes: number;
+  lastUploadedAt: string;
+}
+
+export interface LibrarySummary {
+  count: number;
+  bytes: number;
+  untagged: Omit<TagSummary, "name"> | null;
+  /** Most recently used first. */
+  tags: TagSummary[];
+}
+
 export interface ListFilesOptions {
   q?: string;
   name?: string;
   tags: string[];
+  untagged?: boolean;
+  kind?: FileKind;
   visibility?: Visibility;
   archive?: "tar.gz" | "none";
   /** Restrict to files owned by this user id — applied in SQL before
@@ -55,6 +80,8 @@ export interface ListFilesOptions {
 
 export interface ListFilesResult {
   files: StoredFile[];
+  /** Largest stored copy by file id. Files without one are absent. */
+  storedImages: Map<string, ImageSize>;
   nextCursor: string | null;
 }
 

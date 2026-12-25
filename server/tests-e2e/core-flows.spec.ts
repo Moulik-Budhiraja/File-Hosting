@@ -57,7 +57,8 @@ test("key create shows the secret once; revoked rows survive the next creation",
     .first()
     .click();
   await page.getByRole("button", { name: "Revoke key" }).click();
-  await expect(page.getByText(/revoked · /).first()).toBeVisible();
+  const revoked = page.getByRole("button", { name: "1 revoked" });
+  await expect(revoked).toBeVisible();
 
   await page.getByRole("button", { name: "New key" }).first().click();
   await page.getByLabel("Name", { exact: true }).fill("flow-key-b");
@@ -66,17 +67,23 @@ test("key create shows the secret once; revoked rows survive the next creation",
   await page.getByRole("button", { name: "Done" }).click();
 
   await page.reload();
-  await page.waitForLoadState("networkidle");
-  await expect(page.getByText(/revoked · /).first()).toBeVisible();
+  // Revoked keys are folded away until asked for, with how long they stay.
+  await expect(revoked).toHaveAttribute("aria-expanded", "false");
+  await revoked.click();
   await expect(
     page.getByRole("cell", { name: "flow-key-a", exact: true }),
   ).toBeVisible();
+  await expect(
+    page.getByText(
+      "Revoked history may omit records older than 90 days or beyond 20 revoked keys per user.",
+    ),
+  ).toHaveCount(1);
   await expect(
     page.getByRole("cell", { name: "flow-key-b", exact: true }),
   ).toBeVisible();
 });
 
-test("anonymous protected/private/missing previews are byte-identical branded unavailable pages", async ({
+test("anonymous protected/private/missing previews are byte-identical unavailable pages", async ({
   request,
   baseURL,
 }) => {
@@ -106,7 +113,9 @@ test("anonymous protected/private/missing previews are byte-identical branded un
   for (const response of responses) expect(response.status()).toBe(200);
   expect(bodies[0]).toBe(bodies[1]);
   expect(bodies[0]).toBe(bodies[2]);
-  expect(bodies[0]).toContain("404 · NOT FOUND");
+  expect(bodies[0]).toContain(
+    "This link doesn't exist or you don't have access.",
+  );
 });
 
 test("the private-safe not-found page signs in back to the original destination", async ({
@@ -144,15 +153,17 @@ test("console pages render without console errors for an admin", async ({
   page.on("console", (message) => {
     if (message.type() === "error") problems.push(`console: ${message.text()}`);
   });
-  for (const route of [
-    "/overview",
-    "/files",
-    "/system",
-    "/users",
-    "/keys",
-    "/account",
-  ]) {
+  for (const [route, title] of [
+    ["/files", "All files"],
+    ["/overview", "Storage"],
+    ["/system", "Storage"],
+    ["/users", "People"],
+    ["/keys", "API keys"],
+    ["/more", "Account"],
+    ["/account", "Account"],
+  ] as const) {
     await page.goto(route);
+    await expect(page.getByRole("heading", { level: 1 })).toHaveText(title);
     await page.waitForLoadState("networkidle");
   }
   expect(problems).toEqual([]);

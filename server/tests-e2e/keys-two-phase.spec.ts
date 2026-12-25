@@ -105,7 +105,7 @@ test("a committed create with a lost response surfaces a truthful pending outcom
     ),
   ).toBeVisible();
   await expect(page.getByText(/nothing was changed/i)).toHaveCount(0);
-  await expect(page.getByText("SHOWN ONLY ONCE")).toHaveCount(0);
+  await expect(page.getByText("You won’t see it again.")).toHaveCount(0);
 
   // The server agrees: exactly one pending, never-active row.
   const api = await apiContext(baseURL!);
@@ -133,7 +133,7 @@ test("a committed create with a lost response surfaces a truthful pending outcom
   await expect(
     page.getByRole("cell", { name: "lost-create-key", exact: true }),
   ).toBeVisible();
-  await expect(page.getByText(/pending · never authenticates/)).toBeVisible();
+  await expect(page.getByText(/^Pending until /)).toBeVisible();
   await page.getByRole("button", { name: "Cancel lost-create-key" }).click();
   await expect(
     page.getByText(/inactive.*cancelling removes it/i),
@@ -216,7 +216,7 @@ for (const gateway of [
     await expect(
       page.getByRole("cell", { name: `gateway-${suffix}`, exact: true }),
     ).toBeVisible();
-    await expect(page.getByText(/pending · never authenticates/)).toBeVisible();
+    await expect(page.getByText(/^Pending until /)).toBeVisible();
   });
 }
 
@@ -269,7 +269,7 @@ test("a lost activation response reconciles idempotently and the key works exact
 
   // Retrying reconciles against the already-committed activation.
   await page.getByRole("button", { name: /retry activation/i }).click();
-  await expect(page.getByText(/key active — ready to use/i)).toBeVisible();
+  await expect(page.getByText(/key active, ready to use/i)).toBeVisible();
   await expect(done).toBeEnabled();
 
   // The credential is live — and there is exactly one such key.
@@ -495,6 +495,6 @@ test("begin at the active-key cap shows no secret", async ({
   await expect(
     page.getByText("A user can have at most 10 active API keys."),
   ).toBeVisible();
-  await expect(page.getByText("SHOWN ONLY ONCE")).toHaveCount(0);
+  await expect(page.getByText("You won’t see it again.")).toHaveCount(0);
   await expect(page.locator(".secret-value")).toHaveCount(0);
 });

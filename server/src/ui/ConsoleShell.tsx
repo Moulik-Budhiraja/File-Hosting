@@ -1,82 +1,166 @@
 "use client";
 
-import Link from "next/link";
+import { createContext, useContext, useEffect, useRef } from "react";
 
 import { useAuth } from "@/lib/auth-context";
+import { makeEarlyClick } from "@/lib/early-click";
+import { navigate } from "@/lib/location";
 
-export type ConsoleSection =
-  "overview" | "files" | "system" | "users" | "keys" | "account" | "more";
+import { Icon } from "./icons";
 
-const NAV_ITEMS: Array<{
-  key: ConsoleSection;
+export type SettingsSection = "account" | "keys" | "users" | "system";
+
+const SETTINGS: Array<{
+  key: SettingsSection;
   label: string;
-  href: string;
   adminOnly?: boolean;
-  mobileOnly?: boolean;
-  mobileHidden?: boolean;
 }> = [
-  { key: "overview", label: "Overview", href: "/overview", adminOnly: true },
-  { key: "files", label: "Files", href: "/files" },
-  { key: "system", label: "System", href: "/system", adminOnly: true },
-  {
-    key: "users",
-    label: "Users",
-    href: "/users",
-    adminOnly: true,
-    mobileHidden: true,
-  },
-  { key: "keys", label: "API Keys", href: "/keys", mobileHidden: true },
-  { key: "account", label: "Account", href: "/account", mobileHidden: true },
-  { key: "more", label: "More", href: "/more", mobileOnly: true },
+  { key: "account", label: "Account" },
+  { key: "keys", label: "API keys" },
+  { key: "users", label: "People", adminOnly: true },
+  { key: "system", label: "Storage", adminOnly: true },
 ];
 
-export function ConsoleNav({ active }: { active: ConsoleSection }) {
-  const { user, isAdmin } = useAuth();
+/** Opens the sidebar on a phone, where it is a drawer. */
+export const SideContext = createContext<() => void>(() => undefined);
+
+interface NavLinkProps extends React.AnchorHTMLAttributes<HTMLAnchorElement> {
+  href: string;
+}
+
+/** A real link that switches the view in place for a plain click. */
+export function NavLink({ href, onClick, ...props }: NavLinkProps) {
   return (
-    <aside className="nav-rail">
-      <div className="nav-product">
-        <span className="nav-product-name">fs-server</span>
-      </div>
-      <nav aria-label="Console">
-        <ul className="nav-items">
-          {NAV_ITEMS.filter((item) => !item.adminOnly || isAdmin).map(
-            (item) => {
-              const isActive =
-                item.key === active ||
-                (item.key === "more" &&
-                  (active === "users" ||
-                    active === "keys" ||
-                    active === "account"));
-              return (
-                <li
-                  key={item.key}
-                  className={
-                    item.mobileOnly
-                      ? "nav-mobile-only"
-                      : item.mobileHidden
-                        ? "nav-mobile-hidden"
-                        : undefined
-                  }
-                >
-                  <Link
-                    href={item.href}
-                    className={`nav-item${isActive ? " nav-item-active" : ""}`}
-                    aria-current={isActive ? "page" : undefined}
-                  >
-                    {item.label}
-                  </Link>
-                </li>
-              );
-            },
-          )}
-        </ul>
+    <a
+      {...props}
+      href={href}
+      onClick={(event) => {
+        onClick?.(event);
+        if (
+          event.defaultPrevented ||
+          event.button !== 0 ||
+          event.metaKey ||
+          event.ctrlKey ||
+          event.shiftKey ||
+          event.altKey
+        )
+          return;
+        event.preventDefault();
+        navigate(href);
+      }}
+    />
+  );
+}
+
+export function PageHead({
+  title,
+  children,
+}: {
+  title: string;
+  children?: React.ReactNode;
+}) {
+  const openSide = useContext(SideContext);
+  // Every page has a head, and its buttons work once this runs.
+  useEffect(makeEarlyClick, []);
+  return (
+    <header className="page-head">
+      <button
+        type="button"
+        className="icon-button phone-only"
+        aria-label="Menu"
+        onClick={openSide}
+      >
+        <Icon name="menu" />
+      </button>
+      <h1 title={title}>{title}</h1>
+      {children}
+    </header>
+  );
+}
+
+export function Side({
+  label,
+  open,
+  onClose,
+  children,
+  foot,
+}: {
+  label: string;
+  open: boolean;
+  onClose: () => void;
+  children: React.ReactNode;
+  foot?: React.ReactNode;
+}) {
+  const drawer = useRef<HTMLElement>(null);
+  const close = useRef(onClose);
+  close.current = onClose;
+  useEffect(() => {
+    if (!open) return;
+    drawer.current?.focus({ preventScroll: true });
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") close.current();
+    };
+    // On a wider screen the sidebar is always there and nothing is covered.
+    const onResize = () => {
+      if (window.innerWidth > 768) close.current();
+    };
+    document.addEventListener("keydown", onKeyDown);
+    window.addEventListener("resize", onResize);
+    return () => {
+      document.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("resize", onResize);
+    };
+  }, [open]);
+  return (
+    <>
+      <nav
+        ref={drawer}
+        className="side"
+        aria-label={label}
+        data-open={open}
+        tabIndex={open ? -1 : undefined}
+      >
+        <div className="side-scroll">{children}</div>
+        {foot ? <div className="side-foot">{foot}</div> : null}
       </nav>
-      <div className="nav-foot">
-        <span className="nav-foot-line">
-          {user.username} · {user.role}
-        </span>
-      </div>
-    </aside>
+      {open ? <div className="side-scrim" onClick={onClose} /> : null}
+    </>
+  );
+}
+
+export function SettingsSide({
+  active,
+  filesHref,
+  open,
+  onClose,
+}: {
+  active: SettingsSection;
+  filesHref: string;
+  open: boolean;
+  onClose: () => void;
+}) {
+  const { isAdmin } = useAuth();
+  return (
+    <Side label="Settings" open={open} onClose={onClose}>
+      <NavLink className="side-back" href={filesHref} onClick={onClose}>
+        <Icon name="back" />
+        Files
+      </NavLink>
+      <ul className="side-list">
+        {SETTINGS.filter((item) => !item.adminOnly || isAdmin).map((item) => (
+          <li key={item.key}>
+            <NavLink
+              className="side-item"
+              href={`/${item.key}`}
+              aria-current={item.key === active ? "page" : undefined}
+              onClick={onClose}
+            >
+              {item.label}
+            </NavLink>
+          </li>
+        ))}
+      </ul>
+    </Side>
   );
 }
 
@@ -84,45 +168,9 @@ export function AdminGate({ children }: { children: React.ReactNode }) {
   const { isAdmin } = useAuth();
   if (isAdmin) return <>{children}</>;
   return (
-    <div className="denied-panel" role="alert">
-      <p className="denied-code">403 · NOT ALLOWED</p>
-      <p className="denied-title">Admin account required.</p>
-      <p className="denied-detail">
-        <Link href="/files">Go back</Link>
-      </p>
-    </div>
-  );
-}
-
-interface ConsolePageProps {
-  active: ConsoleSection;
-  title: string;
-  actions?: React.ReactNode;
-  children: React.ReactNode;
-  embeddedHeader?: boolean;
-}
-
-export function ConsolePage({
-  active,
-  title,
-  actions,
-  children,
-  embeddedHeader = false,
-}: ConsolePageProps) {
-  return (
-    <div className="console">
-      <ConsoleNav active={active} />
-      <main className="console-main">
-        {embeddedHeader ? null : (
-          <header className="page-header">
-            <div className="page-header-text">
-              <h1 className="page-title">{title}</h1>
-            </div>
-            <div className="page-header-side">{actions}</div>
-          </header>
-        )}
-        {children}
-      </main>
+    <div className="state" role="alert">
+      <h1>Admin account required.</h1>
+      <NavLink href="/files">Go back</NavLink>
     </div>
   );
 }

@@ -1,0 +1,889 @@
+/* ------------------------------------------------------------- page heads */
+
+.page-search {
+  flex: 0 1 220px;
+  min-width: 120px;
+}
+
+.page-head:has(.page-search) h1 {
+  flex-shrink: 0;
+  flex-basis: auto;
+}
+
+.page-tabs {
+  flex-wrap: wrap;
+  margin: -12px 0 8px;
+}
+
+.page > section {
+  margin-top: 34px;
+}
+
+.page > .page-head + section {
+  margin-top: 0;
+}
+
+.page h2 {
+  margin-bottom: 8px;
+}
+
+.row-empty {
+  padding: 16px 0;
+}
+
+/* ------------------------------------------------------------------- rows */
+
+/* Rows answer to the width they have, which a side panel can take from. */
+.rows {
+  container-type: inline-size;
+}
+
+.row-table {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+  text-align: left;
+  font-variant-numeric: tabular-nums;
+}
+
+.row-table th {
+  padding: 11px 16px 6px 0;
+  color: var(--ink-2);
+  font-size: 13px;
+  line-height: 18px;
+  font-weight: 600;
+}
+
+.row-table td {
+  height: 54px;
+  padding: 0 16px 0 0;
+  color: var(--ink-2);
+}
+
+.row-table th,
+.row-table td {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.row-table tr {
+  border-bottom: 1px solid var(--line);
+}
+
+.row-table .cell-name {
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.row-table [data-disabled="true"] .cell-name,
+.fold .cell-name {
+  color: var(--ink-2);
+}
+
+/* ------------------------------------------------------------------- keys */
+
+.key-owner {
+  width: 120px;
+}
+
+.key-mask {
+  width: 172px;
+}
+
+td.key-mask {
+  font-family: var(--mono);
+  font-size: 14px;
+  letter-spacing: -0.01em;
+}
+
+.key-used {
+  width: 184px;
+}
+
+/* Takes in the missing last column, so both lists line up. */
+.fold .key-used {
+  width: 248px;
+}
+
+.key-pending {
+  color: var(--warning-ink);
+}
+
+.row-table .key-action {
+  width: 64px;
+  padding-right: 0;
+  overflow: visible;
+  text-align: right;
+}
+
+/* Shown on the row being pointed at. Touch has no pointing, so always. */
+@media (hover: hover) and (min-width: 769px) {
+  .row-action {
+    opacity: 0;
+  }
+
+  tr:hover .row-action,
+  .row-action:focus-visible {
+    opacity: 1;
+  }
+}
+
+.fold {
+  margin-top: 0;
+}
+
+.page > .fold {
+  margin-top: 12px;
+}
+
+.fold-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 40px;
+  margin-left: -3px;
+  padding-right: 6px;
+  border-radius: 6px;
+  color: var(--ink-2);
+}
+
+.fold-toggle:hover {
+  color: var(--ink);
+}
+
+.fold-toggle > .icon {
+  transition: transform 0.15s;
+}
+
+.fold-toggle[aria-expanded="true"] > .icon {
+  transform: rotate(90deg);
+}
+
+.fold-note {
+  padding-top: 14px;
+}
+
+.pager {
+  display: flex;
+  gap: 10px;
+  padding-top: 24px;
+}
+
+.secret-block .button {
+  min-width: 86px;
+}
+
+.dialog-status {
+  flex: 1;
+  align-self: center;
+  min-width: 0;
+}
+
+@container (max-width: 680px) {
+  .key-table thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+
+  .key-table,
+  .key-table tbody {
+    display: block;
+  }
+
+  .key-table tr {
+    position: relative;
+    display: flex;
+    flex-wrap: wrap;
+    column-gap: 12px;
+    padding: 13px 72px 13px 0;
+  }
+
+  .key-table td {
+    width: auto;
+    max-width: 100%;
+    height: auto;
+    padding: 0 0 2px;
+  }
+
+  .key-table .cell-name {
+    width: 100%;
+  }
+
+  .key-table .key-owner {
+    order: 1;
+  }
+
+  .key-table .key-used {
+    order: 2;
+    width: 100%;
+  }
+
+  .key-table .key-used::before {
+    content: attr(data-label) ": ";
+  }
+
+  .key-table .key-used:has(.key-pending)::before {
+    content: none;
+  }
+
+  .key-table .key-action {
+    position: absolute;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    padding: 0;
+  }
+}
+
+/* ----------------------------------------------------------------- people */
+
+.people-table th:last-child,
+.people-table td:last-child {
+  padding-right: 0;
+}
+
+.people-table tbody tr {
+  position: relative;
+  z-index: 0;
+}
+
+/* Reaches past the text, which lines up with the title. It is the cell's, as
+   one of the row's own would count as another column. */
+.people-table .cell-name::before {
+  content: "";
+  position: absolute;
+  inset: 0 -10px;
+  z-index: -1;
+  border-radius: 8px;
+}
+
+.people-table tr:hover > .cell-name::before {
+  background: color-mix(in srgb, var(--fill) 50%, transparent);
+}
+
+.people-table tr[data-selected="true"] > .cell-name::before {
+  background: var(--picked);
+}
+
+/* The usual grey is too faint on the blue. */
+.people-table tr[data-selected="true"] > td:not(.cell-name),
+.people-table tr[data-selected="true"][data-disabled="true"] > td {
+  color: color-mix(in srgb, var(--ink-2) 80%, var(--ink));
+}
+
+.people-table tbody tr:has(:focus-visible) {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.row-open {
+  display: block;
+  max-width: 100%;
+  overflow: hidden;
+  font-weight: inherit;
+  text-align: left;
+  text-overflow: ellipsis;
+}
+
+.row-open:focus-visible {
+  outline: none;
+}
+
+.people-table .person-role {
+  width: 22%;
+  padding-right: 0;
+}
+
+.person-files,
+.person-keys,
+.person-seen {
+  text-align: right;
+}
+
+.person-files {
+  width: 10%;
+}
+
+.person-keys {
+  width: 10%;
+}
+
+.person-seen {
+  width: 24%;
+}
+
+@container (max-width: 600px) {
+  .people-table,
+  .people-table thead,
+  .people-table tbody {
+    display: block;
+  }
+
+  .people-table th {
+    padding: 0;
+  }
+
+  /* The role is under the name here, which needs no heading to see. */
+  .people-table th.person-role {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+
+  .people-table thead tr {
+    padding-block: 11px 6px;
+  }
+
+  .people-table th.person-seen {
+    width: auto;
+  }
+
+  .people-table tr {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) max-content;
+    column-gap: 16px;
+    padding: 11px 10px;
+  }
+
+  .people-table td {
+    width: auto;
+    height: auto;
+    padding: 0;
+  }
+
+  .people-table .cell-name,
+  .people-table .person-role {
+    grid-column: 1;
+    width: auto;
+    padding-bottom: 2px;
+  }
+
+  .people-table .person-files,
+  .people-table .person-keys {
+    display: none;
+  }
+
+  .people-table .person-seen {
+    grid-area: 1 / 2 / 3 / 3;
+    align-self: center;
+  }
+}
+
+.person-panel {
+  position: fixed;
+  top: 0;
+  /* Beside the list on a wide screen, not across the room from it. */
+  right: max(0px, 100vw - 1440px);
+  bottom: 0;
+  z-index: 20;
+  width: 336px;
+  padding: 22px 24px 32px;
+  border-left: 1px solid var(--line);
+  background: var(--ground);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.person-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin-bottom: 18px;
+}
+
+.person-head h2 {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  padding: 6px 0;
+  font-size: 20px;
+  line-height: 26px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  overflow-wrap: anywhere;
+}
+
+.person-close {
+  margin-right: -10px;
+  color: var(--ink-2);
+}
+
+.person-facts {
+  margin: 19px 0 20px;
+}
+
+.person-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.person-actions .button {
+  min-height: 40px;
+}
+
+.button-warns {
+  color: var(--danger);
+}
+
+.button-warns:hover {
+  color: var(--danger-hover);
+}
+
+@media (prefers-color-scheme: dark) {
+  .button-warns {
+    color: #ff7a80;
+  }
+
+  .button-warns:hover {
+    color: var(--bar-danger);
+  }
+}
+
+.dialog-header .person-close {
+  align-self: flex-start;
+  margin-top: -8px;
+}
+
+.dialog-body .person-facts {
+  margin: 6px 0;
+}
+
+/* The list gives up the room the panel takes, down to a readable width. */
+@media (min-width: 1024px) {
+  .page[data-panel="true"] {
+    width: min(var(--page-width), 100% - 336px);
+  }
+}
+
+@media (max-width: 1023px) {
+  .person-panel {
+    border-left: 0;
+    background: var(--raised);
+    box-shadow: var(--shadow);
+  }
+}
+
+/* ------------------------------------------------------------------ facts */
+
+.fact-list {
+  display: flex;
+  flex-direction: column;
+}
+
+.fact {
+  display: flex;
+  gap: 20px;
+  padding: 7px 0;
+}
+
+.fact dt {
+  flex: none;
+  width: 190px;
+  color: var(--ink-2);
+}
+
+.fact dd {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.person-facts .fact {
+  gap: 12px;
+  padding: 4.5px 0;
+}
+
+.person-facts .fact dt {
+  width: 136px;
+}
+
+/* ---------------------------------------------------------------- storage */
+
+.space {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0 16px;
+  margin-top: -5px;
+  color: var(--ink-2);
+  font-size: 17px;
+  line-height: 48px;
+}
+
+.space strong {
+  margin-right: 4px;
+  color: var(--ink);
+  font-size: 40px;
+  font-weight: 700;
+  letter-spacing: -0.03em;
+}
+
+.space-used {
+  font-size: 15px;
+  line-height: 20px;
+}
+
+.space-bar {
+  height: 16px;
+  margin-top: 9px;
+  border-radius: 8px;
+  background: var(--fill-hover);
+  overflow: hidden;
+}
+
+.space-bar > span {
+  display: block;
+  height: 100%;
+  border-radius: 8px;
+  background: var(--control-edge);
+  transition: width 0.3s;
+}
+
+.warning {
+  margin-top: 16px;
+  padding: 12px 16px;
+  border-radius: 12px;
+  background: var(--warning-ground);
+  color: var(--warning-ink);
+}
+
+.bar-row {
+  display: grid;
+  grid-template-columns: 190px minmax(0, 1fr) minmax(110px, max-content);
+  align-items: center;
+  column-gap: 20px;
+  min-height: 34px;
+}
+
+/* Room for the longest "812 KB of 1.8 GB", so the bars never change length
+   while the numbers beside them do. */
+.bar-row:has(> .bar[data-track="true"]) {
+  grid-template-columns: 190px minmax(0, 1fr) 150px;
+}
+
+.bar-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.bar {
+  height: 8px;
+  border-radius: 4px;
+  overflow: hidden;
+}
+
+.bar[data-track="true"] {
+  background: var(--fill-hover);
+}
+
+.bar-fill {
+  display: block;
+  min-width: 4px;
+  height: 100%;
+  border-radius: 4px;
+  background: var(--accent);
+}
+
+/* Moves between two answers, which are a second apart. */
+.bar[data-track="true"] > .bar-fill {
+  transition: width 1s linear;
+}
+
+.bar-fill[data-unknown="true"] {
+  width: 30%;
+  animation: bar-moving 1.4s ease-in-out infinite alternate;
+}
+
+@keyframes bar-moving {
+  to {
+    transform: translateX(233%);
+  }
+}
+
+.bar-value {
+  color: var(--ink-2);
+  text-align: right;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.bars > .link-button {
+  margin-top: 12px;
+}
+
+/* ---------------------------------------------------------------- account */
+
+.account {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding-top: 10px;
+}
+
+.account .avatar {
+  width: 48px;
+  height: 48px;
+  border-radius: 24px;
+  font-size: 21px;
+}
+
+.account-who {
+  min-width: 0;
+}
+
+.account-name {
+  overflow: hidden;
+  font-size: 17px;
+  line-height: 22px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.stacked-form {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 16px;
+  width: 100%;
+  max-width: 360px;
+}
+
+.page .stacked-form {
+  padding-top: 7px;
+}
+
+.stacked-form .field {
+  width: 100%;
+}
+
+.stacked-form .input {
+  min-height: 42px;
+}
+
+.stacked-form .button {
+  min-height: 40px;
+}
+
+.form-outcome {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+}
+
+.form-outcome:empty {
+  display: none;
+}
+
+/* Focused by script, which after a click does not count as :focus-visible. */
+.form-outcome a:focus {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* ---------------------------------------------------------------- sign in */
+
+/* Hangs from the top, so a message below never moves the fields. */
+.login {
+  display: flex;
+  justify-content: center;
+  padding: clamp(40px, 31dvh, 400px) 16px 40px;
+}
+
+.login-form {
+  gap: 18px;
+  max-width: 340px;
+}
+
+.login-form h1 {
+  margin-bottom: 3px;
+}
+
+.login-form .input,
+.login-form .button {
+  min-height: 44px;
+}
+
+.login-form .button {
+  margin-top: 6px;
+}
+
+.login-countdown {
+  font-variant-numeric: tabular-nums;
+}
+
+/* --------------------------------------------------------------- messages */
+
+.toast-warning {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  background: var(--warning-ground);
+  color: var(--warning-ink);
+}
+
+.toast-warning .link-button {
+  flex: none;
+  color: inherit;
+  font-weight: 600;
+}
+
+.page .state {
+  min-height: 40vh;
+  text-wrap: balance;
+}
+
+/* An answer usually comes sooner than this, and then nothing flickers. */
+.loading {
+  animation: loading-in 0.15s 0.3s backwards;
+}
+
+@keyframes loading-in {
+  from {
+    opacity: 0;
+  }
+}
+
+/* ------------------------------------------------------------------ phone */
+
+@media (max-width: 768px) {
+  .page-head:has(.page-search) {
+    flex-wrap: wrap;
+    padding-top: 4px;
+  }
+
+  .page-head > .button {
+    margin-right: 10px;
+  }
+
+  .page-head:has(.page-search) h1 {
+    flex: 1;
+  }
+
+  .page-search {
+    order: 1;
+    flex: 1 0 calc(100% - 20px);
+    margin: 6px 10px 4px;
+  }
+
+  .page-tabs {
+    margin: 0 0 4px;
+  }
+
+  .page > section {
+    margin-top: 28px;
+  }
+
+  .role-choice .segment,
+  .person-actions .button {
+    min-height: 44px;
+  }
+
+  /* The whole width of a phone, but not of a tablet. */
+  .stacked-form,
+  .login-form {
+    max-width: 430px;
+  }
+
+  .stacked-form .input {
+    min-height: 44px;
+  }
+
+  .page .stacked-form .button,
+  .login-form .button {
+    width: 100%;
+    min-height: 44px;
+  }
+
+  .login {
+    padding-top: clamp(32px, 16dvh, 200px);
+  }
+
+  .bar-row,
+  .bar-row:has(> .bar[data-track="true"]) {
+    grid-template-columns: minmax(0, 1fr) max-content;
+    row-gap: 6px;
+    padding: 8px 0;
+  }
+
+  .bar {
+    grid-row: 2;
+    grid-column: 1 / -1;
+  }
+
+  .storage .fact {
+    justify-content: space-between;
+  }
+
+  .storage .fact dt {
+    width: auto;
+  }
+
+  .people-table tr {
+    padding-right: 0;
+    padding-left: 0;
+  }
+
+  /* A sheet takes its place once the script knows this is a phone. */
+  .person-panel {
+    display: none;
+  }
+
+  /* The open sheet already says who it is about. */
+  .people-table tr[data-selected="true"] > .cell-name::before {
+    background: none;
+  }
+
+  .fold-toggle {
+    min-height: 44px;
+  }
+
+  /* As tall as the button beside it. */
+  .secret-value {
+    padding-block: 12px;
+  }
+
+  /* A full tap target that takes no more room than its text. */
+  .dialog-body .checkbox-row {
+    min-height: 44px;
+    margin-block: -12px;
+  }
+
+  .toast-warning {
+    width: calc(100vw - 32px);
+    justify-content: space-between;
+  }
+}
+
+@media (forced-colors: active) {
+  .form-outcome a:focus {
+    outline-color: Highlight;
+  }
+
+  .bar-fill,
+  .space-bar > span {
+    background: CanvasText;
+  }
+
+  .bar[data-track="true"],
+  .space-bar {
+    outline: 1px solid CanvasText;
+  }
+
+  .people-table tbody tr[data-selected="true"] {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+}

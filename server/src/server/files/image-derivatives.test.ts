@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   access,
   mkdtemp,
   mkdir,
+  readdir,
   readFile,
   rm,
   symlink,
@@ -12,10 +14,15 @@ import {
 } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { after, before, describe, it } from "node:test";
+import { after, afterEach, before, beforeEach, describe, it } from "node:test";
+import { crc32 } from "node:zlib";
 
+import type { Client } from "@libsql/client";
+import ffmpegPath from "ffmpeg-static";
+import { PDFDocument, rgb } from "pdf-lib";
 import sharp from "sharp";
 
+import { STILL_SOURCE_MAX_BYTES } from "./image-derivative-contract";
 import {
   DERIVATIVE_PROFILES,
   DERIVATIVE_REVISION,
@@ -25,6 +32,11 @@ import { FileService } from "./service";
 import { FileRepository } from "./database";
 import { generateDerivativesInChild } from "./image-derivative-child";
 import { nativeAdmissionState, withNativeAdmission } from "./native-admission";
+import {
+  derivePreview,
+  isPreviewSourceUnavailable,
+  warmPreviewMediaTools,
+} from "./preview-renderers";
 import { runKillableProcess } from "./process-tree";
 import { processNextUnfurlArtifactJob } from "./unfurl-artifact-worker";
 import { processNextDerivativeJob } from "./image-derivative-worker";
@@ -1060,5 +1072,563 @@ describe("durable derivative upload boundary", { concurrency: false }, () => {
       `aged legacy job must outrank sustained upload ${preferredUpload.id}`,
     );
     await Promise.all(peers.map((peer) => peer.close()));
+  });
+});
+
+describe("stored stills for videos and PDFs", { concurrency: false }, () => {
+  const token = "fixture-token-with-sufficient-entropy";
+  let directory: string;
+  let service: FileService;
+  let video: Buffer;
+  let pdf: Buffer;
+
+  const open = () =>
+    FileService.create({
+      token,
+      databaseUrl: `file:${path.join(directory, "files.db")}`,
+      storageDir: path.join(directory, "objects"),
+      publicUrl: "https://files.example.test",
+      maxUploadBytes: 16 * 1024 * 1024,
+      minFreeBytes: 0,
+    });
+
+  const upload = (
+    source: Buffer,
+    name: string,
+    mimeType: string,
+    visibility: "public" | "protected" | "private",
+  ) =>
+    service.upload(bytes(source), {
+      name,
+      tags: [],
+      visibility,
+      archive: null,
+      mimeType,
+      contentLength: source.length,
+    });
+
+  const insertLegacy = async (
+    id: string,
+    mimeType: string,
+    source: Buffer,
+    createdAt: Date,
+    size = source.length,
+  ) => {
+    if (size === source.length)
+      await writeFile(path.join(service.config.storageDir, id), source);
+    await service.repository.insert(
+      {
+        id,
+        name: id,
+        size,
+        mimeType,
+        sha256: createHash("sha256").update(source).digest("hex"),
+        visibility: "private",
+        ownerId: null,
+        storageKey: id,
+        archive: null,
+        createdAt: createdAt.toISOString(),
+        updatedAt: createdAt.toISOString(),
+      },
+      [],
+    );
+  };
+
+  const request = (id: string, authorized = false, profile = "thumbnail") =>
+    getDerivativeRoute(
+      new Request(`https://files.example.test/raw/${id}/${profile}`, {
+        headers: authorized ? { authorization: `Bearer ${token}` } : {},
+      }),
+      { params: Promise.resolve({ id, profile }) },
+    );
+
+  const averageColor = async (source: Buffer) => {
+    const { channels } = await sharp(source).stats();
+    return channels.slice(0, 3).map((channel) => channel.mean);
+  };
+
+  before(async () => {
+    directory = await mkdtemp(path.join(os.tmpdir(), "fs-stills-test-"));
+    await warmPreviewMediaTools();
+    assert.ok(ffmpegPath, "ffmpeg-static must provide a packaged binary");
+    const videoPath = path.join(directory, "red.mp4");
+    const result = spawnSync(
+      ffmpegPath,
+      [
+        ...["-f", "lavfi", "-i", "color=c=red:s=64x36:d=0.3"],
+        ...["-an", "-c:v", "libx264", "-pix_fmt", "yuv420p"],
+        videoPath,
+      ],
+      { encoding: "utf8", timeout: 10_000 },
+    );
+    assert.equal(result.status, 0, result.stderr);
+    video = await readFile(videoPath);
+    const document = await PDFDocument.create();
+    document.addPage([300, 400]).drawRectangle({
+      x: 0,
+      y: 0,
+      width: 300,
+      height: 400,
+      color: rgb(0, 0, 1),
+    });
+    document.addPage([300, 400]);
+    pdf = Buffer.from(await document.save({ useObjectStreams: false }));
+  });
+
+  beforeEach(async () => {
+    service = await open();
+    setFileServiceForTests(service);
+  });
+
+  afterEach(async () => {
+    setFileServiceForTests(null);
+    await service.close();
+    for (const name of await readdir(directory))
+      if (name !== "red.mp4")
+        await rm(path.join(directory, name), { recursive: true, force: true });
+  });
+
+  after(() => rm(directory, { recursive: true, force: true }));
+
+  it("stores a frame or first page for new uploads of every visibility", async () => {
+    for (const visibility of ["public", "protected", "private"] as const) {
+      for (const [source, name, mimeType, aspect, color] of [
+        [video, "clip.mp4", "video/mp4", 64 / 36, 0],
+        [pdf, "report.pdf", "application/pdf", 3 / 4, 2],
+      ] as const) {
+        const file = await upload(source, name, mimeType, visibility);
+        assert.equal(
+          (await service.repository.getDerivativeJob(file.id))?.status,
+          "pending",
+        );
+        assert.equal(await processNextDerivativeJob(service, "stills"), true);
+        const job = await service.repository.getDerivativeJob(file.id);
+        assert.equal(job?.status, "complete", job?.lastError ?? "missing job");
+
+        for (const profile of ["thumbnail", "small", "standard"] as const) {
+          const stored = await service.getDerivative(file.id, profile);
+          assert.ok(stored);
+          const output = await readFile(
+            path.join(service.config.storageDir, stored.storageKey),
+          );
+          const metadata = await sharp(output).metadata();
+          assert.equal(metadata.format, "webp");
+          assert.equal(metadata.width, stored.width);
+          assert.ok(stored.width <= DERIVATIVE_PROFILES[profile].maxWidth);
+          assert.ok(
+            Math.abs(stored.width / stored.height - aspect) < 0.02,
+            `${name} ${profile} is ${stored.width}x${stored.height}`,
+          );
+          const mean = await averageColor(output);
+          assert.ok(mean[color]! > 200, `${name} shows its own pixels`);
+          assert.ok(mean[(color + 1) % 3]! < 60);
+          assert.deepEqual(
+            await readdir(
+              path.dirname(
+                path.join(service.config.storageDir, stored.storageKey),
+              ),
+            ),
+            ["small.webp", "standard.webp", "thumbnail.webp"],
+          );
+        }
+        assert.deepEqual(await readFile(service.storagePath(file)), source);
+
+        const anonymous = await request(file.id);
+        if (visibility === "public") {
+          assert.equal(anonymous.status, 200);
+          assert.equal(anonymous.headers.get("content-type"), "image/webp");
+        } else {
+          const missing = await request("0000000");
+          assert.equal(anonymous.status, 404);
+          assert.equal(await anonymous.text(), await missing.text());
+          assert.equal((await request(file.id, true)).status, 200);
+        }
+      }
+    }
+  });
+
+  it("hands the encoder process the extracted still instead of the source", async () => {
+    const entry = path.join(directory, "encoder.cjs");
+    await writeFile(
+      entry,
+      `const fs=require("node:fs");const {sourcePath}=JSON.parse(fs.readFileSync(0,"utf8"));const bytes=fs.readFileSync(sourcePath).toString("base64");const output={bytes,width:1,height:1};process.stdout.write(JSON.stringify({thumbnail:output,small:output,standard:output}));`,
+    );
+    const file = await upload(video, "clip.mp4", "video/mp4", "private");
+    await processNextDerivativeJob(service, "stills", { workerEntry: entry });
+    const stored = await service.getDerivative(file.id, "thumbnail");
+    assert.ok(stored);
+    const input = await sharp(
+      path.join(service.config.storageDir, stored.storageKey),
+    ).metadata();
+    assert.equal(input.format, "png");
+    assert.deepEqual([input.width, input.height], [64, 36]);
+  });
+
+  it("reports a photo the way it is shown, sideways or nearly square", async () => {
+    const photo = (width: number, height: number, orientation: number) =>
+      sharp({ create: { width, height, channels: 3, background: "teal" } })
+        .withMetadata({ orientation })
+        .jpeg()
+        .toBuffer();
+    for (const [width, height, orientation, shown] of [
+      [60, 40, 1, { width: 60, height: 40 }],
+      [60, 40, 6, { width: 40, height: 60 }],
+      [4001, 4000, 1, { width: 4001, height: 4000 }],
+    ] as const) {
+      const file = await upload(
+        await photo(width, height, orientation),
+        "photo.jpg",
+        "image/jpeg",
+        "private",
+      );
+      await processNextDerivativeJob(service, "stills");
+      assert.ok(await service.getDerivative(file.id, "standard"));
+      assert.deepEqual(await service.imageDimensions(file), shown);
+    }
+  });
+
+  it("sends the large view of a moving PNG to the original", async () => {
+    const still = await sharp({
+      create: { width: 40, height: 30, channels: 3, background: "red" },
+    })
+      .png()
+      .toBuffer();
+    // An animation is announced right after the header.
+    const chunk = Buffer.concat([Buffer.from("acTL"), Buffer.alloc(8)]);
+    const [length, checksum] = [Buffer.alloc(4), Buffer.alloc(4)];
+    length.writeUInt32BE(8);
+    checksum.writeUInt32BE(crc32(chunk));
+    const moving = Buffer.concat([
+      still.subarray(0, 33),
+      ...[length, chunk, checksum],
+      still.subarray(33),
+    ]);
+    const flat = await upload(still, "still.png", "image/png", "private");
+    const moves = await upload(moving, "moves.png", "image/png", "private");
+    assert.equal(await processNextDerivativeJob(service, "stills"), true);
+    assert.equal(await processNextDerivativeJob(service, "stills"), true);
+
+    assert.equal((await request(flat.id, true, "standard")).status, 200);
+    const sent = await request(moves.id, true, "standard");
+    assert.equal(sent.status, 302);
+    assert.equal(sent.headers.get("location"), `/raw/${moves.id}`);
+    assert.equal((await request(moves.id, true)).status, 200);
+    assert.equal((await request(moves.id, false, "standard")).status, 404);
+  });
+
+  it("keeps a video's own shape and looks past a blank opening", async () => {
+    const recording = path.join(directory, "recording.mp4");
+    const result = spawnSync(
+      ffmpegPath!,
+      [
+        ...["-f", "lavfi", "-i", "color=c=black:s=90x160:d=0.2:r=20"],
+        ...["-f", "lavfi", "-i", "color=c=red:s=90x160:d=2.8:r=20"],
+        ...["-filter_complex", "[0][1]concat=n=2:v=1", "-an"],
+        ...["-c:v", "libx264", "-pix_fmt", "yuv420p", recording],
+      ],
+      { encoding: "utf8", timeout: 10_000 },
+    );
+    assert.equal(result.status, 0, result.stderr);
+    const file = await upload(
+      await readFile(recording),
+      "recording.mp4",
+      "video/mp4",
+      "private",
+    );
+    await processNextDerivativeJob(service, "stills");
+    const stored = await service.getDerivative(file.id, "standard");
+    assert.ok(stored);
+    assert.deepEqual([stored.width, stored.height], [90, 160]);
+    const [red] = await averageColor(
+      await readFile(path.join(service.config.storageDir, stored.storageKey)),
+    );
+    assert.ok(red! > 200, "the still comes from after the black opening");
+  });
+
+  it("backfills old videos and PDFs behind new uploads and old images", async () => {
+    const png = await sharp({
+      create: { width: 40, height: 20, channels: 3, background: "yellow" },
+    })
+      .png()
+      .toBuffer();
+    const old = (minute: number) => new Date(Date.UTC(2025, 0, 1, 0, minute));
+    await insertLegacy("Video01", "video/mp4", video, old(1));
+    await insertLegacy("PdfFile", "application/pdf", pdf, old(2));
+    await insertLegacy("Video02", "video/quicktime", video, old(3));
+    await insertLegacy("Image01", "image/png", png, old(4));
+    await insertLegacy("Image02", "image/png", png, old(5));
+    await insertLegacy("Image03", "image/png", png, old(6));
+    await insertLegacy("NoStill", "text/plain", Buffer.from("text"), old(7));
+
+    const start = Date.now() - 4 * 60_000;
+    const backfill = (minute: number) =>
+      service.repository.enqueueDerivativeBackfill(
+        4,
+        new Date(start + minute * 60_000),
+      );
+    const statuses = async () =>
+      Object.fromEntries(
+        await Promise.all(
+          [
+            "Image01",
+            "Image02",
+            "Image03",
+            "Video01",
+            "PdfFile",
+            "Video02",
+          ].map(async (id) => [
+            id,
+            (await service.repository.getDerivativeJob(id))?.status,
+          ]),
+        ),
+      ) as Record<string, string | undefined>;
+
+    assert.equal(
+      await backfill(0),
+      0,
+      "the first pass only starts the cadence",
+    );
+    assert.equal(await backfill(1), 4);
+    assert.deepEqual(await statuses(), {
+      Image01: "pending",
+      Image02: "pending",
+      Image03: "pending",
+      Video01: "pending",
+      PdfFile: undefined,
+      Video02: undefined,
+    });
+    assert.equal(await backfill(2), 1);
+    assert.equal(await backfill(3), 0, "two unsettled stills are the most");
+
+    const fresh = await upload(png, "fresh.png", "image/png", "private");
+    const order: string[] = [];
+    const claim = service.repository.claimDerivativeJob.bind(
+      service.repository,
+    );
+    service.repository.claimDerivativeJob = async (...arguments_) => {
+      const job = await claim(...arguments_);
+      if (job) order.push(job.fileId);
+      return job;
+    };
+    while (await processNextDerivativeJob(service, "backfill")) {
+      // Drain everything granted so far.
+    }
+    assert.deepEqual(order, [
+      fresh.id,
+      "Image01",
+      "Image02",
+      "Image03",
+      "Video01",
+      "PdfFile",
+    ]);
+    assert.equal(await backfill(4), 1, "settled stills free their slots");
+    while (await processNextDerivativeJob(service, "backfill")) {
+      // Drain the last still.
+    }
+    assert.ok(
+      Object.values(await statuses()).every((status) => status === "complete"),
+    );
+    assert.equal(await service.repository.getDerivativeJob("NoStill"), null);
+
+    const image = await service.getDerivative("Image01", "small");
+    assert.ok(image);
+    assert.deepEqual(
+      await readFile(path.join(service.config.storageDir, image.storageKey)),
+      (await generateImageDerivatives(png)).small.bytes,
+      "images are still encoded straight from their own bytes",
+    );
+  });
+
+  it("fails input without a still for good and never enqueues it again", async () => {
+    const broken = [
+      await upload(
+        Buffer.from("\0not a video"),
+        "broken.mp4",
+        "video/mp4",
+        "private",
+      ),
+      await upload(
+        Buffer.from("%PDF-1.4\n(readable text) Tj\n%%EOF"),
+        "broken.pdf",
+        "application/pdf",
+        "public",
+      ),
+    ];
+    for (const file of broken) {
+      for (let attempt = 1; attempt <= 5; attempt += 1) {
+        if (attempt > 1) await service.repository.requeueDerivativeJob(file.id);
+        assert.equal(await processNextDerivativeJob(service, "stills"), true);
+        const job = await service.repository.getDerivativeJob(file.id);
+        assert.equal(job?.attempts, attempt);
+        assert.equal(job.status, attempt === 5 ? "failed" : "retry");
+        assert.match(job.lastError ?? "", /no video frame or PDF page/u);
+      }
+    }
+    // No object is written, so any attempt to read it would report ENOENT.
+    await insertLegacy(
+      "TooLong",
+      "video/mp4",
+      video,
+      new Date("2025-01-01T00:00:00.000Z"),
+      STILL_SOURCE_MAX_BYTES + 1,
+    );
+    const start = Date.now() - 10 * 60_000;
+    const backfill = (minute: number) =>
+      service.repository.enqueueDerivativeBackfill(
+        4,
+        new Date(start + minute * 60_000),
+      );
+    assert.equal(await backfill(0), 0);
+    assert.equal(await backfill(1), 1);
+    assert.equal(await processNextDerivativeJob(service, "stills"), true);
+    const oversized = await service.repository.getDerivativeJob("TooLong");
+    assert.equal(oversized?.status, "failed");
+    assert.equal(oversized?.attempts, 1);
+    assert.match(oversized?.lastError ?? "", /byte limit/u);
+
+    const ids = [...broken.map((file) => file.id), "TooLong"];
+    const settled = await Promise.all(
+      ids.map((id) => service.repository.getDerivativeJob(id)),
+    );
+    await service.close();
+    service = await open();
+    setFileServiceForTests(service);
+    for (const minute of [2, 3, 4]) assert.equal(await backfill(minute), 0);
+    assert.equal(await processNextDerivativeJob(service, "restarted"), false);
+    assert.deepEqual(
+      await Promise.all(
+        ids.map((id) => service.repository.getDerivativeJob(id)),
+      ),
+      settled,
+    );
+    for (const id of ids) {
+      assert.equal((await request(id, true)).status, 404);
+      assert.deepEqual(
+        await readdir(
+          path.join(service.config.storageDir, ".image-derivatives", id),
+          { recursive: true },
+        ).catch(() => [DERIVATIVE_REVISION]),
+        [DERIVATIVE_REVISION],
+        "a failed attempt leaves no bytes behind",
+      );
+    }
+    assert.deepEqual(
+      await readFile(service.storagePath(broken[0]!), "utf8"),
+      "\0not a video",
+    );
+  });
+
+  it("tells TypeScript from the video format that shares its ending", async () => {
+    const outcomes: (Error | undefined)[] = [];
+    const process = () =>
+      processNextDerivativeJob(service, "stills", {
+        onOutcome: (error) => outcomes.push(error),
+      });
+    const code = Buffer.from("export const answer: number = 42;\n");
+    // The command line sends no type, and Chrome sends the video one.
+    for (const sent of ["application/octet-stream", "video/mp2t"]) {
+      const file = await upload(code, "module.ts", sent, "private");
+      assert.equal(file.mimeType, "text/x-typescript");
+    }
+    assert.equal(await process(), false, "text is not queued for a picture");
+
+    // Uploaded before the server knew the difference.
+    await insertLegacy("OldCode", "video/mp2t", code, new Date(2025, 0, 1));
+    const minutesAgo = (minutes: number) =>
+      service.repository.enqueueDerivativeBackfill(
+        4,
+        new Date(Date.now() - minutes * 60_000),
+      );
+    await minutesAgo(9);
+    assert.equal(await minutesAgo(6), 1);
+    const recordingPath = path.join(directory, "recording.ts");
+    const result = spawnSync(
+      ffmpegPath!,
+      ["-i", path.join(directory, "red.mp4"), "-f", "mpegts", recordingPath],
+      { encoding: "utf8", timeout: 10_000 },
+    );
+    assert.equal(result.status, 0, result.stderr);
+    const recording = await upload(
+      await readFile(recordingPath),
+      "recording.ts",
+      "application/octet-stream",
+      "private",
+    );
+    assert.equal(recording.mimeType, "video/mp2t");
+
+    assert.equal(await process(), true);
+    assert.equal(await process(), true);
+    assert.deepEqual(outcomes, [undefined, undefined]);
+    assert.equal(
+      (await service.repository.getDerivativeJob(recording.id))?.status,
+      "complete",
+    );
+    const corrected = await service.get("OldCode");
+    assert.equal(corrected?.mimeType, "text/x-typescript");
+    assert.equal(await service.repository.getDerivativeJob("OldCode"), null);
+    assert.equal(await minutesAgo(3), 0, "and it is not queued again");
+  });
+
+  it("makes a new link preview when a shared file's type is corrected", async () => {
+    const { repository } = service;
+    const code = Buffer.from("export const shared = true;\n");
+    await insertLegacy("Shared1", "video/mp2t", code, new Date(2025, 0, 1));
+    await service.update("Shared1", { visibility: "public" });
+    const before = (await service.get("Shared1"))!;
+    const { client } = repository as unknown as { client: Client };
+    // One from before link previews were made ahead of time has no job.
+    await insertLegacy("NoCard1", "video/mp2t", code, new Date(2025, 0, 2));
+    await client.execute(
+      "UPDATE files SET visibility = 'public' WHERE id = 'NoCard1'",
+    );
+    await repository.correctMimeType(
+      (await service.get("NoCard1"))!,
+      "text/x-typescript",
+    );
+    assert.equal(
+      (await repository.getUnfurlArtifactJob("NoCard1"))?.status,
+      "pending",
+    );
+    await client.execute({
+      sql: `UPDATE unfurl_artifact_jobs
+        SET status = 'complete', attempts = 1, last_error = 'old'
+        WHERE file_id = ?`,
+      args: [before.id],
+    });
+    while (Date.now() <= Date.parse(before.updatedAt))
+      await new Promise((resolve) => setTimeout(resolve, 1));
+    await repository.correctMimeType(before, "text/x-typescript");
+    const after = (await service.get("Shared1"))!;
+    assert.equal(after.mimeType, "text/x-typescript");
+    assert.ok(after.updatedAt > before.updatedAt, "so no old copy is reused");
+    const job = await repository.getUnfurlArtifactJob(before.id);
+    assert.deepEqual(
+      [job?.status, job?.attempts, job?.lastError],
+      ["pending", 0, null],
+    );
+    // The bytes were replaced meanwhile, so the correction is out of date.
+    await repository.correctMimeType(
+      { ...after, sha256: "0".repeat(64) },
+      "video/mp4",
+    );
+    assert.equal((await service.get("Shared1"))?.mimeType, "text/x-typescript");
+  });
+
+  it("matches the size limit of the preview extractor", async () => {
+    const missing = {
+      trustedMime: "video/mp4",
+      name: "missing.mp4",
+      sha256: "a".repeat(64),
+      sourcePath: path.join(directory, "missing"),
+    };
+    const over = await derivePreview({
+      ...missing,
+      size: STILL_SOURCE_MAX_BYTES + 1,
+    });
+    assert.equal(over.visual.kind, "binary", "larger sources are never opened");
+    await assert.rejects(
+      derivePreview({ ...missing, size: STILL_SOURCE_MAX_BYTES }),
+      isPreviewSourceUnavailable,
+    );
   });
 });

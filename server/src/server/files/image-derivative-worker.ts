@@ -2,13 +2,19 @@ import { createHash, randomUUID } from "node:crypto";
 import { lstat, readdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 
+import { IMAGE_SOURCE_MAX_BYTES } from "@/lib/preview-limits";
+
 import type { StoredDerivative } from "./database";
 import {
+  actualMimeType,
   DERIVATIVE_PROFILE_NAMES,
   DERIVATIVE_REVISION,
+  needsExtractedStill,
+  STILL_SOURCE_MAX_BYTES,
 } from "./image-derivative-contract";
 import { generateImageDerivatives } from "./image-derivatives";
 import { generateDerivativesInChild } from "./image-derivative-child";
+import { derivePreview, deriveVideoFrame } from "./preview-renderers";
 import {
   ensureSafeDirectory,
   FILE_ID_PATTERN,
@@ -17,8 +23,8 @@ import {
   removeSafeTree,
 } from "./safe-storage";
 import type { FileService } from "./service";
+import type { StoredFile } from "./types";
 
-const MAX_SOURCE_BYTES = 128 * 1024 * 1024;
 export const DERIVATIVE_JOB_DEADLINE_MS = 75_000;
 const LEASE_MS = 120_000;
 const HEARTBEAT_MS = 20_000;
@@ -56,6 +62,33 @@ function sameSourceRecord(
     first.size === current.size &&
     first.updatedAt === current.updatedAt,
   );
+}
+
+async function extractStill(
+  file: StoredFile,
+  sourcePath: string,
+  deadlineAt: number,
+): Promise<Buffer> {
+  const input = {
+    trustedMime: file.mimeType,
+    name: file.name,
+    size: file.size,
+    sha256: file.sha256,
+    sourcePath,
+    deadlineAt,
+  };
+  let still: Buffer | null = null;
+  if (file.mimeType.startsWith("video/")) {
+    still = await deriveVideoFrame(input);
+  } else {
+    const { visual } = await derivePreview(input).catch((cause: unknown) => {
+      // The path is this job's own snapshot, so an unreadable one is worth a retry.
+      throw new Error("still extraction interrupted", { cause });
+    });
+    if (visual.kind === "page") still = visual.raster;
+  }
+  if (!still) throw new Error("no video frame or PDF page could be extracted");
+  return still;
 }
 
 export async function processNextDerivativeJob(
@@ -106,16 +139,26 @@ export async function processNextDerivativeJob(
   try {
     const file = await service.get(job.fileId);
     if (!file) throw new Error("source file unavailable");
-    if (file.size > MAX_SOURCE_BYTES)
+    const extractsStill = needsExtractedStill(file.mimeType);
+    if (extractsStill && file.size > STILL_SOURCE_MAX_BYTES)
+      throw new Error("still source byte limit exceeded");
+    if (file.size > IMAGE_SOURCE_MAX_BYTES)
       throw new Error("image input byte limit exceeded");
     const openedSource = await readSafeSourceFile(
       service.config.storageDir,
       file.storageKey,
-      MAX_SOURCE_BYTES,
+      IMAGE_SOURCE_MAX_BYTES,
     );
     const source = openedSource.bytes;
     if (source.length !== file.size || digest(source) !== file.sha256)
       throw new Error("source digest mismatch");
+    if (file.mimeType.startsWith("video/") && !source.includes(0)) {
+      // Older TypeScript uploads were stored as video.
+      const correct = actualMimeType(file.mimeType, false);
+      if (correct !== file.mimeType)
+        await service.repository.correctMimeType(file, correct);
+      throw new Error("still source is not a video");
+    }
     if (Date.now() >= deadlineAt)
       throw new Error("derivative job deadline exceeded");
 
@@ -126,14 +169,20 @@ export async function processNextDerivativeJob(
     const snapshotKey = path.posix.join(...attemptSegments, "source");
     const snapshotPath = path.join(directory, "source");
     await writeFile(snapshotPath, source, { flag: "wx", mode: 0o600 });
+    let encoderInput = source;
+    if (extractsStill) {
+      encoderInput = await extractStill(file, snapshotPath, deadlineAt);
+      await removeSafeFile(service.config.storageDir, snapshotKey);
+      await writeFile(snapshotPath, encoderInput, { flag: "wx", mode: 0o600 });
+    }
     const generated = options.workerEntry
       ? await generateDerivativesInChild(
           options.workerEntry,
           snapshotPath,
           deadlineAt,
         )
-      : await generateImageDerivatives(source, {
-          inputBytes: MAX_SOURCE_BYTES,
+      : await generateImageDerivatives(encoderInput, {
+          inputBytes: IMAGE_SOURCE_MAX_BYTES,
           timeoutSeconds: Math.max(
             1,
             Math.floor((deadlineAt - Date.now()) / 1000),
@@ -149,7 +198,7 @@ export async function processNextDerivativeJob(
     const currentSource = await readSafeSourceFile(
       service.config.storageDir,
       file.storageKey,
-      MAX_SOURCE_BYTES,
+      IMAGE_SOURCE_MAX_BYTES,
     );
     const currentBytes = currentSource.bytes;
     if (
@@ -191,7 +240,7 @@ export async function processNextDerivativeJob(
     const finalSource = await readSafeSourceFile(
       service.config.storageDir,
       file.storageKey,
-      MAX_SOURCE_BYTES,
+      IMAGE_SOURCE_MAX_BYTES,
     );
     const finalBytes = finalSource.bytes;
     if (
@@ -218,8 +267,13 @@ export async function processNextDerivativeJob(
     );
     const message =
       error instanceof Error ? error.message : "derivative processing failed";
-    outcomeError = error instanceof Error ? error : new Error(message);
+    // Refusing a file that cannot have a still is a settled job. Reporting it as
+    // a worker fault would turn the worker unhealthy and delay the next job.
+    const refusedStill = message.startsWith("still source ");
+    if (!refusedStill)
+      outcomeError = error instanceof Error ? error : new Error(message);
     const terminalSourceFailure =
+      refusedStill ||
       /source (?:file )?unavailable|ENOENT|source digest mismatch/u.test(
         message,
       );

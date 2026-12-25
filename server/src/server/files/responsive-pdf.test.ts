@@ -107,8 +107,44 @@ async function htmlFor(orientation: "portrait" | "landscape"): Promise<string> {
   };
   const service = {
     storagePath: () => objectPath,
+    getDerivative: async () => null,
   } as unknown as FileService;
   return renderPreview(service, file);
+}
+
+async function markdownPage(): Promise<string> {
+  const cells = (text: string) => `| ${Array(7).fill(text).join(" | ")} |`;
+  const contents = [
+    "# A page with everything that likes to overflow",
+    [cells("column heading"), cells("---"), cells("1,204,331 requests")].join(
+      "\n",
+    ),
+    `\`\`\`\n${"docker run --rm -it ".repeat(20)}\n\`\`\``,
+    "```\none\ntwo\nthree\n```",
+    `\`${"inline".repeat(60)}\``,
+    "https://example.test/".padEnd(400, "x"),
+    "unbroken".repeat(80),
+    `- [ ] ${"a task long enough to wrap ".repeat(12)}\n  1. nested\n     - deeper`,
+  ].join("\n\n");
+  const objectPath = path.join(temporaryRoot, "page.md");
+  await writeFile(objectPath, contents);
+  return renderPreview(
+    { storagePath: () => objectPath } as unknown as FileService,
+    {
+      id: "MdPg001",
+      name: `${"customer-onboarding-".repeat(8)}final.md`,
+      size: Buffer.byteLength(contents),
+      mimeType: "text/markdown",
+      sha256: createHash("sha256").update(contents).digest("hex"),
+      visibility: "public",
+      ownerId: null,
+      storageKey: "page.md",
+      archive: null,
+      createdAt: "2026-08-03T00:00:00.000Z",
+      updatedAt: "2026-08-03T00:00:00.000Z",
+      tags: [],
+    },
+  );
 }
 
 function installedExecutable(type: BrowserType): string | null {
@@ -234,12 +270,13 @@ async function loadPreview(
           });
         const root = document.documentElement;
         const viewportWidth = window.visualViewport?.width ?? root.clientWidth;
+        document.querySelector("details")!.open = true;
         const selectors = [
-          ".pdf-page-shell",
+          "main > .fit",
           ".raw-action",
-          ".metadata",
+          ".facts",
           ".file-title",
-          ".metadata-row:last-child dd",
+          ".facts dd:last-child",
         ];
         const rectangles = Object.fromEntries(
           selectors.map((selector) => {
@@ -262,16 +299,15 @@ async function loadPreview(
           }),
         );
         const imageRect = image.getBoundingClientRect();
-        const sha = [...document.querySelectorAll(".metadata-row")]
-          .find((row) => row.querySelector("dt")?.textContent === "SHA-256")
-          ?.querySelector("dd");
-        if (!sha) throw new Error("missing SHA-256 metadata row");
+        const sha = document.querySelector(".facts dd:last-child")!;
+        if (sha.previousElementSibling?.textContent !== "SHA-256")
+          throw new Error("missing SHA-256 in the details");
         const shaStyle = getComputedStyle(sha);
         return {
           viewportWidth,
           rootScrollWidth: root.scrollWidth,
           rootClientWidth: root.clientWidth,
-          shellRect: rectangles[".pdf-page-shell"] as Bounds,
+          shellRect: rectangles["main > .fit"] as Bounds,
           image: {
             left: imageRect.left,
             right: imageRect.right,
@@ -285,10 +321,10 @@ async function loadPreview(
             naturalHeight: image.naturalHeight,
           },
           action: rectangles[".raw-action"] as Bounds,
-          metadata: rectangles[".metadata"] as Bounds,
+          metadata: rectangles[".facts"] as Bounds,
           title: rectangles[".file-title"] as Bounds,
           sha: {
-            ...(rectangles[".metadata-row:last-child dd"] as Bounds),
+            ...(rectangles[".facts dd:last-child"] as Bounds),
             overflowWrap: shaStyle.overflowWrap,
             wordBreak: shaStyle.wordBreak,
             whiteSpace: shaStyle.whiteSpace,
@@ -326,7 +362,8 @@ function assertResponsive(
       metrics.image.naturalWidth / metrics.image.naturalHeight;
     const cssRatio = metrics.image.width / metrics.image.height;
     assert(Math.abs(naturalRatio - cssRatio) < 0.02);
-    assert(metrics.action.height >= 44);
+    // Full tap size on phones and tablets, the console's own size with a mouse.
+    assert(metrics.action.height >= (width <= 768 ? 44 : 38));
     assert.equal(metrics.sha.overflowWrap, "anywhere");
     assert.notEqual(metrics.sha.whiteSpace, "nowrap");
     assert(metrics.sha.scrollWidth <= metrics.sha.clientWidth + 1);
@@ -350,7 +387,7 @@ describe("responsive PDF share page", () => {
     },
   );
 
-  it("fits portrait and landscape first pages with all metadata at every supported width", async () => {
+  it("fits portrait and landscape first pages with all details at every supported width", async () => {
     const pages = [
       { orientation: "portrait", html: await htmlFor("portrait") },
       { orientation: "landscape", html: await htmlFor("landscape") },
@@ -394,7 +431,7 @@ describe("responsive PDF share page", () => {
     );
     const unbreakableHash = html.replace(
       "</style>",
-      ".metadata-break{white-space:nowrap!important;overflow-wrap:normal!important;word-break:normal!important}</style>",
+      "dd{white-space:nowrap!important;overflow-wrap:normal!important}</style>",
     );
     for (const { name, browser } of browsers) {
       for (const { mutant, width, html: mutantHtml } of [
@@ -417,6 +454,117 @@ describe("responsive PDF share page", () => {
         } finally {
           await bounded(`${label}: page cleanup`, page.close());
         }
+      }
+    }
+  });
+
+  it("keeps wide tables, long code and long names inside the page", async () => {
+    const html = await markdownPage();
+    for (const { name, browser } of browsers) {
+      for (const width of widths) {
+        const label = `${name}/markdown/${width}px`;
+        const page = await bounded(
+          `${label}: page creation`,
+          browser.newPage({
+            viewport: { width, height: 900 },
+            isMobile: width <= 430,
+          }),
+        );
+        try {
+          const metrics = await bounded(
+            `${label}: measure`,
+            page.evaluate((documentHtml) => {
+              document.open();
+              document.write(documentHtml);
+              document.close();
+              const [root, table, code] = [
+                "html",
+                ".table-scroll",
+                ".code-scroll",
+              ].map((selector) => {
+                const element = document.querySelector(selector)!;
+                return [element.clientWidth, element.scrollWidth] as const;
+              });
+              const task = document.querySelector(".task-list-item input")!
+                .nextSibling as Text;
+              const lines = document.createRange();
+              // The text starts with the space that follows the checkbox.
+              lines.setStart(task, 1);
+              lines.setEnd(task, task.length);
+              const [first, second] = lines.getClientRects();
+              const ending = document.querySelector(".name-end")!;
+              const box = ending.getBoundingClientRect();
+              return {
+                root: root!,
+                table: table!,
+                code: code!,
+                column: document.querySelector("main")!.clientWidth,
+                threeLines:
+                  document.querySelectorAll(".code-scroll pre")[1]!
+                    .clientHeight,
+                taskShift: first!.left - second!.left,
+                ending: { left: box.left, right: box.right },
+                action: document
+                  .querySelector(".raw-action")!
+                  .getBoundingClientRect().left,
+              };
+            }, html),
+          );
+          assert.equal(metrics.root[1], metrics.root[0], label);
+          assert.ok(metrics.table[1] > metrics.table[0], label);
+          assert.ok(metrics.code[1] > metrics.code[0], label);
+          assert.ok(metrics.column <= 728, label);
+          assert.equal(metrics.threeLines, 3 * 20 + 2 * 18, label);
+          assert.ok(Math.abs(metrics.taskShift) < 2, label);
+          assert.ok(metrics.ending.left > 0, label);
+          assert.ok(metrics.ending.right < metrics.action, label);
+        } finally {
+          await bounded(`${label}: page cleanup`, page.close());
+        }
+      }
+    }
+  });
+
+  it("reads out and copies a shortened name in one piece", async () => {
+    const html = await markdownPage();
+    const name = `${"customer-onboarding-".repeat(8)}final.md`;
+    for (const { name: engine, browser } of browsers) {
+      const page = await bounded(`${engine}: page creation`, browser.newPage());
+      try {
+        await page.setContent(html, { waitUntil: "commit" });
+        const heading = page.getByRole("heading", { name, exact: true });
+        assert.equal(await heading.count(), 1, engine);
+        const copied = await heading.evaluate((element) => {
+          getSelection()!.selectAllChildren(element);
+          return getSelection()!.toString();
+        });
+        assert.equal(copied.trim(), name, engine);
+      } finally {
+        await bounded(`${engine}: page cleanup`, page.close());
+      }
+    }
+  });
+
+  it("closes the details with a click anywhere, and never covers Download", async () => {
+    const html = await markdownPage();
+    for (const { name, browser } of browsers) {
+      const page = await bounded(`${name}: page creation`, browser.newPage());
+      try {
+        await page.setContent(html, { waitUntil: "commit" });
+        const facts = page.locator(".facts");
+        await page.getByText("Details", { exact: true }).click();
+        assert.equal(await facts.isVisible(), true, name);
+        const hit = await page.evaluate(() => {
+          const box = document
+            .querySelector(".raw-action")!
+            .getBoundingClientRect();
+          return document.elementFromPoint(box.x + 8, box.y + 8)?.className;
+        });
+        assert.match(hit ?? "", /raw-action/u, name);
+        await page.mouse.click(200, 400);
+        assert.equal(await facts.isVisible(), false, name);
+      } finally {
+        await bounded(`${name}: page cleanup`, page.close());
       }
     }
   });

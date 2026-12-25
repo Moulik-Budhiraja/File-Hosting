@@ -26,14 +26,17 @@ Uploads and downloads are streamed. Incoming files are written to temporary
 storage, hashed, and atomically moved into object storage only after a complete
 upload.
 
-Eligible raster uploads add only a bounded database outbox row after original
-finalization. Decode, orientation, resize, and encoding run in the separate
-`image-derivative-worker`; upload acknowledgement never waits for that work.
+Raster image, video, and PDF uploads add only a bounded database outbox row
+after original finalization. Frame and page extraction, decode, orientation,
+resize, and encoding run in the separate `image-derivative-worker`; upload
+acknowledgement never waits for that work.
 Pending, retrying, or terminally failed derivatives do not affect the healthy
 original. The worker atomically claims leased jobs, retries with bounded
 exponential backoff, reclaims expired leases after crashes, and processes one
 job at a time. It also enqueues at most four low-priority legacy backfill jobs
-per minute. Backfill is automatic but never runs in the web server process.
+per minute. Old images come first; videos and PDFs use the slots that are left,
+with at most two of their backfill jobs unfinished at any time. Backfill is
+automatic but never runs in the web server process.
 
 ## Configuration
 
@@ -166,6 +169,7 @@ not found.
 | `POST /api/files`         | Stream a new upload with metadata and tags |
 | `GET /api/files`          | List or search entries                     |
 | `GET /api/files/{id}`     | Read one entry's metadata                  |
+| `GET /api/tags`           | Count entries and bytes, in all and by tag |
 | `PATCH /api/files/{id}`   | Change tags or visibility                  |
 | `DELETE /api/files/{id}`  | Delete an entry and its stored object      |
 | `GET /{id}`               | Browser metadata and safe preview page     |
@@ -173,6 +177,13 @@ not found.
 | `GET /raw/{id}/thumbnail` | Stored 320px-max thumbnail WebP            |
 | `GET /raw/{id}/small`     | Stored 768px-max small WebP                |
 | `GET /raw/{id}/standard`  | Stored 1920px-max standard WebP            |
+
+`GET /api/files` returns entries newest first, 100 at a time unless `limit` asks
+for up to 500, with a `next_cursor`. Narrow it with `q` (name or tag), `name`,
+`tag` (repeat it to require several), `untagged=true`, `kind` (`image`, `video`,
+or `other`), `visibility`, `archive`, and `owner=me`. Each entry carries
+`stored_image`, the pixel size of its largest stored WebP or `null`. Reading one
+entry adds `dimensions`, the pixel size of the original image.
 
 HTML and SVG content is shown as escaped source on the preview page rather than
 executed. Other unsupported preview types are presented as downloads.
@@ -184,9 +195,18 @@ WebP at quality 78 and maximum width 320px (256 KiB cap); small is WebP at
 quality 82 and maximum width exactly 768px (1 MiB cap); standard starts at WebP
 quality 88 and maximum width 1920px with a hard 2 MiB encoded cap. Standard uses
 a deterministic bounded quality ladder followed by bounded dimension reduction.
-No profile upscales. Raster inputs only are accepted; SVG and HTML never enter
-the pipeline. Processing uses the first animation frame, applies orientation,
-converts to sRGB, and strips EXIF, GPS, XMP, comments, ICC, and other metadata.
+No profile upscales. The inputs are raster images, videos, and PDFs; SVG and
+HTML never enter the pipeline. Processing uses the first animation frame,
+applies orientation, converts to sRGB, and strips EXIF, GPS, XMP, comments, ICC,
+and other metadata. A request for the standard copy of an animated PNG is sent
+on to the original.
+
+A video or PDF is encoded from a still extracted in the link preview's sandbox:
+a whole video frame from up to a second in, fitted within 1600x1600, or the
+first PDF page, fitted within 1200x1200. A video or PDF over 25 MiB fails on its
+first attempt, and one with no readable frame or page after five. A failed job
+stays failed across restarts and backfill passes. TypeScript files stored under
+the video type that shares their `.ts` ending get their type corrected instead.
 
 Derivative GET/HEAD and range responses read only committed stored bytes; they
 never render on demand. They first repeat the original route's current identity,

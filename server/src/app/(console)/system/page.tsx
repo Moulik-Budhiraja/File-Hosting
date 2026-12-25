@@ -1,18 +1,12 @@
-"use client";
+import { loadConsole } from "@/server/console/load";
+import { Console } from "@/ui/Console";
 
-import { AdminGate, ConsolePage } from "@/ui/ConsoleShell";
-import { SystemStatus } from "@/ui/Dashboard";
+export const dynamic = "force-dynamic";
 
-export default function SystemPage() {
-  return (
-    <ConsolePage
-      active="system"
-      title="System Health & Configuration"
-      embeddedHeader
-    >
-      <AdminGate>
-        <SystemStatus />
-      </AdminGate>
-    </ConsolePage>
-  );
+export default async function Page({
+  searchParams,
+}: {
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
+}) {
+  return <Console data={await loadConsole("system", await searchParams)} />;
 }

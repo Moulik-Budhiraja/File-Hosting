@@ -2,7 +2,7 @@ import { expect, test, type Locator, type Page } from "@playwright/test";
 
 import { ADMIN, signInContext } from "./helpers";
 
-// P2-5 regression: New User / New API Key field errors must be
+// P2-5 regression: Add person / New API key field errors must be
 // programmatically associated with their inputs (stable id, aria-invalid,
 // aria-describedby) and focus must land on the offending field.
 
@@ -42,20 +42,23 @@ test("New API Key validation errors are associated with the name field", async (
   await page.keyboard.press("Escape");
 });
 
-test("New User server conflicts are associated with the username field", async ({
+test("Add person server conflicts are associated with the username field", async ({
   context,
   page,
   baseURL,
 }) => {
   await signInContext(context, baseURL!, ADMIN.username, ADMIN.password);
   await page.goto("/users");
-  await page.getByRole("button", { name: "New user" }).click();
+  await page.getByRole("button", { name: "Add person" }).click();
   const input = page
     .getByRole("dialog")
     .getByLabel("Username", { exact: true });
   // A real 409 from the real backend.
   await input.fill(ADMIN.username);
-  await page.getByRole("button", { name: "Create user" }).click();
+  await page
+    .getByRole("dialog")
+    .getByRole("button", { name: "Add person" })
+    .click();
   await expectFieldError(page, input, /That username is already taken\./);
   await page.keyboard.press("Escape");
 });

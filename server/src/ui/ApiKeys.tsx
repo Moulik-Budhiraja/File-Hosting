@@ -1,47 +1,52 @@
 "use client";
 
-import {
-  useCallback,
-  useEffect,
-  useId,
-  useMemo,
-  useRef,
-  useState,
-} from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 
 import { apiFetch, isApiError } from "@/lib/api";
 import { useAuth } from "@/lib/auth-context";
+import { allKeysApiPath, keysApiPath } from "@/lib/keys-query";
+import { splitHref, useHref } from "@/lib/location";
+import { useResponseCache } from "@/lib/response-cache";
 import {
   boundPrevCursors,
   decodePrevCursors,
   encodePrevCursors,
-  readTaskParam,
 } from "@/lib/task-url";
-import { useLatest } from "@/lib/use-latest";
 import { newRequestId, RequestIdUnavailableError } from "@/lib/request-id";
-import { formatDate, formatDateTime } from "@/lib/format";
 import type { ApiKeyMetadata } from "@/lib/types";
+import { PageHead } from "./ConsoleShell";
 import { Dialog } from "./Dialog";
+import { Icon } from "./icons";
+import {
+  Loading,
+  LoadFailed,
+  replaceParams,
+  SearchBox,
+  StaleToast,
+  Tabs,
+  useAnswer,
+  useDates,
+  useSearchText,
+} from "./SettingsParts";
 
+/** Owner and paging come only with every user's keys, which admins see. */
 interface KeyRow extends ApiKeyMetadata {
-  ownerName: string | null;
+  owner_username?: string;
 }
 
-interface AggregateKey extends ApiKeyMetadata {
-  owner_username: string;
+interface KeysAnswer {
+  api_keys: KeyRow[];
+  next_cursor?: string | null;
+  totals?: { total: number; active: number; pending: number };
 }
 
-const AGGREGATE_PAGE_LIMIT = 100;
+// A list this short is quicker to read than to search.
+const SEARCH_FROM = 11;
 
-type ListState =
-  | { kind: "loading" }
-  | { kind: "error" }
-  | {
-      kind: "ready";
-      keys: KeyRow[];
-      nextCursor: string | null;
-      totals: { total: number; active: number; pending: number };
-    };
+const OWNERS = [
+  { value: "all", label: "Everyone" },
+  { value: "mine", label: "Mine" },
+] as const;
 
 interface SecretState {
   keyId: string;
@@ -77,23 +82,122 @@ function sentence(message: string): string {
   return /[.!?]$/u.test(message) ? message : `${message}.`;
 }
 
+function KeyTable({
+  keys,
+  owners,
+  busy = false,
+  onRevoke,
+}: {
+  keys: KeyRow[];
+  owners: boolean;
+  busy?: boolean;
+  /** Left out for keys that are already revoked. */
+  onRevoke?: (key: KeyRow) => void;
+}) {
+  const { user } = useAuth();
+  const dates = useDates();
+  return (
+    <div className="rows" aria-busy={busy}>
+      {/* Roles are spelled out because on a phone CSS stacks the cells, and
+          browsers then stop treating them as a table. */}
+      <table role="table" className="row-table key-table">
+        <thead role="rowgroup">
+          <tr role="row">
+            <th role="columnheader" scope="col">
+              Name
+            </th>
+            {owners ? (
+              <th role="columnheader" scope="col" className="key-owner">
+                Owner
+              </th>
+            ) : null}
+            <th role="columnheader" scope="col" className="key-mask">
+              Key
+            </th>
+            <th role="columnheader" scope="col" className="key-used">
+              {onRevoke ? "Last used" : "Revoked"}
+            </th>
+            {onRevoke ? (
+              <th role="columnheader" scope="col" className="key-action">
+                <span className="visually-hidden">Actions</span>
+              </th>
+            ) : null}
+          </tr>
+        </thead>
+        <tbody role="rowgroup">
+          {keys.map((key) => {
+            // Only a list of one's own keys leaves the owner out.
+            const owner = key.owner_username ?? user.username;
+            return (
+              <tr key={key.id} role="row">
+                <td role="cell" className="cell-name" title={key.name}>
+                  {key.name}
+                </td>
+                {owners ? (
+                  <td role="cell" className="key-owner" title={owner}>
+                    {owner}
+                  </td>
+                ) : null}
+                <td role="cell" className="key-mask">
+                  {maskKey(key.prefix, key.last_four)}
+                </td>
+                <td
+                  role="cell"
+                  className="key-used"
+                  data-label={onRevoke ? "Last used" : "Revoked"}
+                >
+                  {key.revoked_at ? (
+                    dates.day(key.revoked_at)
+                  ) : key.status === "pending" ? (
+                    <span className="key-pending">
+                      Pending
+                      {key.pending_expires_at
+                        ? ` until ${dates.time(key.pending_expires_at)}`
+                        : null}
+                    </span>
+                  ) : key.last_used_at ? (
+                    dates.recent(key.last_used_at)
+                  ) : (
+                    "Never"
+                  )}
+                </td>
+                {onRevoke ? (
+                  <td role="cell" className="key-action">
+                    <button
+                      type="button"
+                      className="link-button link-button-danger row-action"
+                      onClick={() => onRevoke(key)}
+                    >
+                      {key.status === "pending" ? "Cancel" : "Revoke"}
+                      <span className="visually-hidden"> {key.name}</span>
+                    </button>
+                  </td>
+                ) : null}
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
 export function ApiKeysView() {
-  const { user, isAdmin } = useAuth();
-  const [state, setState] = useState<ListState>({ kind: "loading" });
-  // Search/cursor task state lives in the URL (never secrets) so session
-  // expiry + reauth restores the exact page and query.
-  const [search, setSearch] = useState(() => readTaskParam("q") ?? "");
-  // Debounced server query for the aggregate view. The member/mine list
-  // is unpaginated, so its client-side filter is complete; the aggregate
-  // is paginated, so search must happen in SQL before pagination.
-  const [query, setQuery] = useState(() => readTaskParam("q")?.trim() ?? "");
-  // Sanitized: only the two known values, and only for admins (members
-  // are always scoped to their own keys).
-  const [scope, setScope] = useState<"all" | "mine">(() => {
-    const fromUrl = readTaskParam("scope");
-    if (isAdmin && (fromUrl === "all" || fromUrl === "mine")) return fromUrl;
-    return isAdmin ? "all" : "mine";
-  });
+  const { user, role, isAdmin } = useAuth();
+  const dates = useDates();
+  // Search, owner and page live in the URL (never secrets), so signing in
+  // again returns to the exact same list.
+  const { params } = splitHref(useHref());
+  const query = params.get("q")?.trim() ?? "";
+  const aggregate = isAdmin && params.get("scope") !== "mine";
+  const cursor = aggregate ? params.get("cursor") : null;
+  const prevCursors = decodePrevCursors(params.get("prev"));
+  const path = keysApiPath(params, role);
+  const cache = useResponseCache();
+  const { data, error, settled, reload, update } = useAnswer<KeysAnswer>(path);
+  const [search, setSearch] = useSearchText(query);
+  // Null until it is clicked: open only while searching, so a match shows.
+  const [revokedOpen, setRevokedOpen] = useState<boolean | null>(null);
   const [createOpen, setCreateOpen] = useState(false);
   const [createName, setCreateName] = useState("");
   const [createError, setCreateError] = useState<string | null>(null);
@@ -110,17 +214,11 @@ export function ApiKeysView() {
   const [reconciling, setReconciling] = useState(false);
   // Selection/pending ids restored from the URL exactly once, after the
   // first list load (stale ids simply find no row and degrade).
-  const restoreSelRef = useRef(readTaskParam("sel"));
-  const restorePendRef = useRef(readTaskParam("pend"));
+  const restoreSelRef = useRef(params.get("sel"));
+  const restorePendRef = useRef(params.get("pend"));
   // Flipped once restoration has been attempted so the URL reflect effect
   // re-runs and drops stale ids that matched no row.
   const [, setRestoreDone] = useState(false);
-  const [cursor, setCursor] = useState<string | null>(() =>
-    readTaskParam("cursor"),
-  );
-  const [prevCursors, setPrevCursors] = useState<Array<string | null>>(() =>
-    decodePrevCursors(readTaskParam("prev")),
-  );
   const nameId = useId();
   const nameErrorId = useId();
   const nameRef = useRef<HTMLInputElement>(null);
@@ -132,83 +230,17 @@ export function ApiKeysView() {
     nameRef.current?.focus();
   }
 
-  const { begin } = useLatest();
-
-  const load = useCallback(async () => {
-    const ticket = begin();
-    setState({ kind: "loading" });
-    try {
-      if (isAdmin && scope === "all") {
-        // One paginated aggregate request with owner identity — never an
-        // O(users) fan-out.
-        const params = new URLSearchParams();
-        params.set("scope", "all");
-        params.set("limit", String(AGGREGATE_PAGE_LIMIT));
-        if (query) params.set("q", query);
-        if (cursor) params.set("cursor", cursor);
-        const page = await apiFetch<{
-          api_keys: AggregateKey[];
-          next_cursor: string | null;
-          totals?: { total: number; active: number; pending: number };
-        }>(`/api/api-keys?${params.toString()}`, { signal: ticket.signal });
-        if (!ticket.current()) return;
-        const keys = page.api_keys.map((key) => ({
-          ...key,
-          ownerName: key.owner_username,
-        }));
-        setState({
-          kind: "ready",
-          keys,
-          nextCursor: page.next_cursor,
-          totals: page.totals ?? {
-            total: keys.length,
-            active: keys.filter(
-              (key) => !key.revoked_at && key.status !== "pending",
-            ).length,
-            pending: keys.filter((key) => key.status === "pending").length,
-          },
-        });
-      } else {
-        const { api_keys } = await apiFetch<{ api_keys: ApiKeyMetadata[] }>(
-          "/api/api-keys",
-          { signal: ticket.signal },
-        );
-        if (!ticket.current()) return;
-        setState({
-          kind: "ready",
-          keys: api_keys.map((key) => ({ ...key, ownerName: user.username })),
-          nextCursor: null,
-          totals: {
-            total: api_keys.length,
-            active: api_keys.filter(
-              (key) => !key.revoked_at && key.status !== "pending",
-            ).length,
-            pending: api_keys.filter(
-              (key) => !key.revoked_at && key.status === "pending",
-            ).length,
-          },
-        });
-      }
-    } catch (error) {
-      if (!ticket.current()) return;
-      if (isApiError(error) && error.code === "invalid_cursor" && cursor) {
-        // A restored cursor can be stale or foreign. Degrade to the first
-        // page of the same task instead of an error screen or a loop.
-        setCursor(null);
-        setPrevCursors([]);
-        return;
-      }
-      setState({ kind: "error" });
-    }
-  }, [begin, isAdmin, scope, cursor, query, user.username]);
-
+  // A restored cursor can be stale or foreign. Degrade to the first page of
+  // the same task instead of an error screen or a loop.
+  const badCursor =
+    cursor !== null && isApiError(error) && error.code === "invalid_cursor";
   useEffect(() => {
-    void load();
-  }, [load]);
+    if (badCursor) replaceParams({ cursor: null, prev: null });
+  }, [badCursor]);
 
   // Restore selection / pending-reconcile state once the list is loaded.
   useEffect(() => {
-    if (state.kind !== "ready") return;
+    if (!data || !settled) return;
     const pendId = restorePendRef.current;
     const selId = restoreSelRef.current;
     if (!pendId && !selId) return;
@@ -216,7 +248,7 @@ export function ApiKeysView() {
     restoreSelRef.current = null;
     setRestoreDone(true);
     if (pendId) {
-      const key = state.keys.find(
+      const key = data.api_keys.find(
         (row) =>
           row.id === pendId && row.status === "pending" && !row.revoked_at,
       );
@@ -228,70 +260,98 @@ export function ApiKeysView() {
       }
     }
     if (selId) {
-      const key = state.keys.find((row) => row.id === selId && !row.revoked_at);
+      const key = data.api_keys.find(
+        (row) => row.id === selId && !row.revoked_at,
+      );
       if (key) setRevokeTarget(key);
     }
-  }, [state]);
+  }, [data, settled]);
 
-  // Reflect restorable task state into the URL (replace, not push).
-  // Only opaque non-secret values: query text, cursors, scope, key ids.
+  // Reflect the open dialog into the URL: only opaque key ids.
   const pendId =
     (secret && secret.activation !== "active" ? secret.keyId : null) ??
     reconcileTarget?.id ??
     restorePendRef.current;
   const selId = revokeTarget?.id ?? restoreSelRef.current;
   useEffect(() => {
-    const params = new URLSearchParams(window.location.search);
-    const setOrDelete = (name: string, value: string | null) => {
-      if (value) params.set(name, value);
-      else params.delete(name);
-    };
-    setOrDelete("q", query || null);
-    setOrDelete("cursor", cursor);
-    setOrDelete("prev", encodePrevCursors(prevCursors));
-    setOrDelete("scope", isAdmin && scope === "mine" ? "mine" : null);
-    setOrDelete("sel", selId);
-    setOrDelete("pend", pendId);
-    const encoded = params.toString();
-    const target = `${window.location.pathname}${encoded ? `?${encoded}` : ""}`;
-    if (target !== `${window.location.pathname}${window.location.search}`) {
-      window.history.replaceState(null, "", target);
-    }
-  }, [query, cursor, prevCursors, isAdmin, scope, selId, pendId]);
+    replaceParams({ sel: selId, pend: pendId });
+  }, [selId, pendId]);
 
-  // Debounce typed search into the server query and restart pagination
-  // from the first page of the new result set.
-  useEffect(() => {
-    const timer = setTimeout(() => {
-      const next = search.trim();
-      setQuery((current) => {
-        if (current === next) return current;
-        setCursor(null);
-        setPrevCursors([]);
-        return next;
-      });
-    }, 300);
-    return () => clearTimeout(timer);
-  }, [search]);
+  // Everyone's keys stand in for "Mine" until its own answer arrives.
+  const keys = useMemo(() => {
+    const known = data?.api_keys ?? [];
+    return aggregate || settled
+      ? known
+      : known.filter((key) => key.user_id === user.id);
+  }, [data, aggregate, settled, user.id]);
+  const totals = data?.totals ?? {
+    total: keys.length,
+    active: keys.filter((key) => !key.revoked_at && key.status !== "pending")
+      .length,
+    pending: keys.filter((key) => !key.revoked_at && key.status === "pending")
+      .length,
+  };
 
-  const aggregate = isAdmin && scope === "all";
+  // Aggregate rows are already searched server-side; filtering them again
+  // per page would reintroduce false empties.
+  const needle = aggregate ? query : search.trim();
   const visible = useMemo(() => {
-    if (state.kind !== "ready") return [];
-    // Aggregate rows are already searched server-side; filtering them
-    // again per page would reintroduce false empties.
-    if (aggregate) return state.keys;
-    const needle = search.trim().toLocaleLowerCase("en-US");
-    return state.keys.filter(
-      (key) => !needle || key.name.toLocaleLowerCase("en-US").includes(needle),
-    );
-  }, [state, search, aggregate]);
+    const text = needle.toLocaleLowerCase("en-US");
+    return aggregate || !text
+      ? keys
+      : keys.filter((key) =>
+          key.name.toLocaleLowerCase("en-US").includes(text),
+        );
+  }, [keys, aggregate, needle]);
+  const current = visible.filter((key) => !key.revoked_at);
+  const revoked = visible.filter((key) => key.revoked_at);
+  const foldOpen = revokedOpen ?? needle !== "";
 
-  const activeCount = state.kind === "ready" ? state.totals.active : 0;
-  const pendingCount = state.kind === "ready" ? state.totals.pending : 0;
+  // Once shown, these stay: a search that leaves two keys of one person must
+  // not take away the search box or a column.
+  const shown = useRef({ search: false, owners: false, tabs: false }).current;
+  shown.search ||= search !== "" || totals.total >= SEARCH_FROM;
+  shown.owners ||= keys.some(
+    (key) => key.owner_username && key.owner_username !== user.username,
+  );
+  shown.tabs ||= isAdmin && (!aggregate || shown.owners);
+  const owners = aggregate && shown.owners;
 
-  function resetPaging() {
-    setCursor(null);
-    setPrevCursors([]);
+  const paged = aggregate && (prevCursors.length > 0 || !!data?.next_cursor);
+  const empty = data && settled && keys.length === 0;
+  const pastEnd = empty && cursor !== null;
+  const noKeys = empty && cursor === null && needle === "";
+
+  /** Asks again after a change, which the other list would not know about. */
+  function refreshLists() {
+    for (const other of ["/api/api-keys", allKeysApiPath("", null)])
+      if (other !== path) cache.delete(other);
+    return reload();
+  }
+
+  // The list as it is now known to be; the server is asked again behind it.
+  function drop(id: string) {
+    update((answer) => {
+      const gone = answer.api_keys.find((key) => key.id === id);
+      if (!gone || gone.revoked_at) return answer;
+      const pending = gone.status === "pending";
+      return {
+        ...answer,
+        api_keys: pending
+          ? answer.api_keys.filter((key) => key.id !== id)
+          : answer.api_keys.map((key) =>
+              key.id === id
+                ? { ...key, revoked_at: new Date().toISOString() }
+                : key,
+            ),
+        totals: answer.totals && {
+          total: answer.totals.total - (pending ? 1 : 0),
+          active: answer.totals.active - (pending ? 0 : 1),
+          pending: answer.totals.pending - (pending ? 1 : 0),
+        },
+      };
+    });
+    void refreshLists();
   }
 
   // Phase 2: activate only after this client has the secret in hand.
@@ -314,7 +374,7 @@ export function ApiKeysView() {
         method: "POST",
       });
       mark("active");
-      void load();
+      void refreshLists();
     } catch (error) {
       if (isApiError(error) && error.status < 500) {
         mark("rejected", sentence(error.message));
@@ -366,7 +426,7 @@ export function ApiKeysView() {
         failCreate(
           "Secret unavailable. Cancel the pending key, then create a new one.",
         );
-        void load();
+        void refreshLists();
         return;
       }
       setCreateOpen(false);
@@ -386,7 +446,7 @@ export function ApiKeysView() {
         canceling: false,
         cancellationError: null,
       });
-      void load();
+      void refreshLists();
     } catch (error) {
       if (error instanceof RequestIdUnavailableError) {
         failCreate(error.message);
@@ -402,9 +462,11 @@ export function ApiKeysView() {
     if (!secret) return;
     try {
       await navigator.clipboard.writeText(secret.secret);
-      setSecret({ ...secret, copied: true, copyFailed: false });
+      setSecret(
+        (current) => current && { ...current, copied: true, copyFailed: false },
+      );
     } catch {
-      setSecret({ ...secret, copyFailed: true });
+      setSecret((current) => current && { ...current, copyFailed: true });
     }
   }
 
@@ -431,11 +493,11 @@ export function ApiKeysView() {
         method: "DELETE",
       });
       setSecret(null);
-      await load();
+      drop(keyId);
     } catch (error) {
       if (isApiError(error) && error.status === 404) {
         setSecret(null);
-        await load();
+        drop(keyId);
         return;
       }
       setSecret((current) =>
@@ -460,10 +522,10 @@ export function ApiKeysView() {
         method: "DELETE",
       });
       setRevokeTarget(null);
-      void load();
+      drop(revokeTarget.id);
     } catch (error) {
       if (isApiError(error) && error.status === 404) {
-        setRevokeError("API key not found — it may already be revoked.");
+        setRevokeError("API key not found. It may already be revoked.");
       } else if (isApiError(error) && error.status < 500) {
         setRevokeError(`${error.message}.`);
       } else {
@@ -492,13 +554,13 @@ export function ApiKeysView() {
         { method: "POST" },
       );
       setReconcileTarget(null);
-      void load();
+      void refreshLists();
     } catch (error) {
       if (isApiError(error) && error.status < 500) {
         setReconcileRetryable(false);
         setReconcileError(
           error.code === "pending_expired"
-            ? "This pending key has expired — cancel it and create a new one."
+            ? "This pending key has expired. Cancel it and create a new one."
             : sentence(error.message),
         );
       } else {
@@ -524,274 +586,165 @@ export function ApiKeysView() {
         },
       );
       setReconcileTarget(null);
-      void load();
+      drop(reconcileTarget.id);
     } catch (error) {
       if (isApiError(error) && error.status === 404) {
         // Already gone (expired and pruned) — that is the desired end state.
         setReconcileTarget(null);
-        void load();
+        drop(reconcileTarget.id);
         return;
       }
       setReconcileError(
-        "The cancellation wasn't confirmed — the key may or may not remain listed. Either way a pending key never authenticates; try again.",
+        "The cancellation wasn't confirmed. The key may or may not remain listed. Either way a pending key never authenticates; try again.",
       );
     } finally {
       setReconciling(false);
     }
   }
 
+  const newKey = (
+    <button
+      type="button"
+      className="button button-primary"
+      onClick={() => {
+        setCreateError(null);
+        setCreateOpen(true);
+      }}
+    >
+      New key
+    </button>
+  );
+  const goToPage = (next: string | null, prev: Array<string | null>) =>
+    replaceParams({ cursor: next, prev: encodePrevCursors(prev) });
+
   return (
-    <section aria-label="API keys">
-      <div className="toolbar">
-        <input
-          type="search"
-          className="toolbar-search"
-          placeholder="Search"
-          aria-label={
-            aggregate ? "Search key name or owner" : "Search key name"
-          }
-          value={search}
-          onChange={(event) => setSearch(event.target.value)}
-        />
-        {isAdmin ? (
-          <div className="segment" role="group" aria-label="Key owner filter">
-            <button
-              type="button"
-              className={`segment-item${scope === "all" ? " segment-item-active" : ""}`}
-              aria-pressed={scope === "all"}
-              onClick={() => {
-                setCursor(null);
-                setPrevCursors([]);
-                setScope("all");
-              }}
-            >
-              All users
-            </button>
-            <button
-              type="button"
-              className={`segment-item${scope === "mine" ? " segment-item-active" : ""}`}
-              aria-pressed={scope === "mine"}
-              onClick={() => {
-                setCursor(null);
-                setPrevCursors([]);
-                setScope("mine");
-              }}
-            >
-              Mine
-            </button>
-          </div>
+    <div className="page">
+      <PageHead title="API keys">
+        {shown.search ? (
+          <SearchBox
+            label={aggregate ? "Search key name or owner" : "Search key name"}
+            value={search}
+            onChange={setSearch}
+          />
         ) : null}
-        {state.kind === "ready" &&
-        state.keys.length === 0 &&
-        !(aggregate ? query : search.trim()) ? null : (
+        {newKey}
+      </PageHead>
+
+      {shown.tabs ? (
+        <Tabs
+          label="Key owner filter"
+          options={OWNERS}
+          value={aggregate ? "all" : "mine"}
+          onChange={(scope) =>
+            replaceParams({
+              scope: scope === "mine" ? "mine" : null,
+              cursor: null,
+              prev: null,
+            })
+          }
+        />
+      ) : null}
+
+      {!data || (!settled && keys.length === 0) ? (
+        error && !badCursor ? (
+          <LoadFailed onRetry={() => void reload()}>
+            Couldn&apos;t load keys
+          </LoadFailed>
+        ) : (
+          <Loading />
+        )
+      ) : pastEnd ? (
+        <div className="state">
+          <p className="muted" role="status">
+            This page is empty. {totals.total}{" "}
+            {totals.total === 1 ? "key" : "keys"} total · {totals.active} active
+            {totals.pending > 0 ? ` · ${totals.pending} pending` : ""}
+          </p>
           <button
             type="button"
-            className="button button-primary"
-            onClick={() => {
-              setCreateError(null);
-              setCreateOpen(true);
-            }}
+            className="button"
+            onClick={() => goToPage(null, [])}
           >
-            New key
-          </button>
-        )}
-      </div>
-
-      {state.kind === "loading" ? (
-        <div className="table-fallback">
-          <div className="skeleton-row" aria-hidden="true" />
-          <div className="skeleton-row" aria-hidden="true" />
-          <p className="muted" role="status">
-            Loading…
-          </p>
-        </div>
-      ) : null}
-
-      {state.kind === "error" ? (
-        <div className="table-fallback" role="alert">
-          <p className="error-title">Couldn&apos;t load keys</p>
-          <button type="button" className="button" onClick={() => void load()}>
-            Retry
-          </button>
-        </div>
-      ) : null}
-
-      {state.kind === "ready" && state.keys.length === 0 && cursor ? (
-        <div className="table-fallback">
-          <p className="muted" role="status">
-            This page is empty — {state.totals.total}{" "}
-            {state.totals.total === 1 ? "key" : "keys"} total · {activeCount}{" "}
-            active
-            {pendingCount > 0 ? ` · ${pendingCount} pending` : ""}.
-          </p>
-          <button type="button" className="button" onClick={resetPaging}>
             Back to first page
           </button>
         </div>
-      ) : null}
-
-      {state.kind === "ready" &&
-      state.keys.length === 0 &&
-      !cursor &&
-      (aggregate ? query : search.trim()) ? (
-        <div className="table-fallback">
-          <p className="muted">no keys match the current filters</p>
-        </div>
-      ) : null}
-
-      {state.kind === "ready" &&
-      state.keys.length === 0 &&
-      !cursor &&
-      !(aggregate ? query : search.trim()) ? (
-        <div className="table-fallback">
-          <p className="empty-title">No API keys</p>
-          <button
-            type="button"
-            className="button button-primary"
-            onClick={() => setCreateOpen(true)}
-          >
-            New key
-          </button>
-        </div>
-      ) : null}
-
-      {state.kind === "ready" && state.keys.length > 0 ? (
+      ) : noKeys ? (
+        <p className="muted row-empty">No API keys</p>
+      ) : visible.length === 0 ? (
+        <p className="muted row-empty">No keys match the current filters</p>
+      ) : (
         <>
-          <table className="data-table">
-            <thead>
-              <tr>
-                <th scope="col">Name</th>
-                {isAdmin ? (
-                  <th scope="col" className="col-desktop">
-                    Owner
-                  </th>
-                ) : null}
-                <th scope="col" className="col-desktop">
-                  Key
-                </th>
-                <th scope="col" className="col-desktop">
-                  Created
-                </th>
-                <th scope="col" className="col-desktop">
-                  Last used
-                </th>
-                <th scope="col" className="col-desktop">
-                  Status
-                </th>
-                <th scope="col" className="col-actions">
-                  <span className="visually-hidden">Actions</span>
-                </th>
-              </tr>
-            </thead>
-            <tbody>
-              {visible.map((key) => (
-                <tr
-                  key={key.id}
-                  className={key.revoked_at ? "row-muted" : undefined}
-                >
-                  <td className="cell-strong">
-                    {key.name}
-                    <span className="row-sub" aria-hidden="true">
-                      {maskKey(key.prefix, key.last_four)} ·{" "}
-                      {key.revoked_at
-                        ? "revoked"
-                        : key.status === "pending"
-                          ? "pending"
-                          : "active"}
-                    </span>
-                  </td>
-                  {isAdmin ? (
-                    <td className="cell-mono col-desktop">{key.ownerName}</td>
-                  ) : null}
-                  <td className="cell-mono col-desktop">
-                    {maskKey(key.prefix, key.last_four)}
-                  </td>
-                  <td className="cell-mono cell-num col-desktop">
-                    {formatDate(key.created_at)}
-                  </td>
-                  <td className="cell-mono cell-num col-desktop">
-                    {formatDateTime(key.last_used_at)}
-                  </td>
-                  <td className="cell-mono col-desktop">
-                    {key.revoked_at
-                      ? `revoked · ${formatDate(key.revoked_at)}`
-                      : key.status === "pending"
-                        ? `pending · never authenticates · expires ${formatDateTime(
-                            key.pending_expires_at ?? null,
-                          )}`
-                        : "active"}
-                  </td>
-                  <td className="col-actions">
-                    {key.revoked_at ? (
-                      <span aria-hidden="true">—</span>
-                    ) : (
-                      <button
-                        type="button"
-                        className="link-button"
-                        onClick={() => {
-                          setRevokeError(null);
-                          setRevokeTarget(key);
-                        }}
-                      >
-                        {key.status === "pending" ? "Cancel" : "Revoke"}
-                        <span className="visually-hidden"> {key.name}</span>
-                      </button>
-                    )}
-                  </td>
-                </tr>
-              ))}
-              {visible.length === 0 ? (
-                <tr>
-                  <td colSpan={isAdmin ? 7 : 6} className="muted">
-                    no keys match the current filters
-                  </td>
-                </tr>
+          {current.length > 0 ? (
+            <KeyTable
+              keys={current}
+              owners={owners}
+              busy={!settled}
+              onRevoke={(key) => {
+                setRevokeError(null);
+                setRevokeTarget(key);
+              }}
+            />
+          ) : needle === "" ? (
+            <p className="muted row-empty">
+              {paged ? "No active keys on this page" : "No active keys"}
+            </p>
+          ) : null}
+          {revoked.length > 0 ? (
+            <section className="fold" aria-label="Revoked keys">
+              <button
+                type="button"
+                className="fold-toggle"
+                aria-expanded={foldOpen}
+                onClick={() => setRevokedOpen(!foldOpen)}
+              >
+                <Icon name="forward" size={16} />
+                {revoked.length} revoked
+              </button>
+              {foldOpen ? (
+                <>
+                  <KeyTable keys={revoked} owners={owners} busy={!settled} />
+                  <p className="muted fold-note">
+                    Revoked history may omit records older than 90 days or
+                    beyond 20 revoked keys per user.
+                  </p>
+                </>
               ) : null}
-            </tbody>
-          </table>
-          <div className="table-footline table-footline-split">
-            <span>
-              {state.totals.total} {state.totals.total === 1 ? "key" : "keys"} ·{" "}
-              {activeCount} active
-              {pendingCount > 0 ? ` · ${pendingCount} pending` : ""}
-            </span>
-            {isAdmin && scope === "all" ? (
-              <span className="pager">
-                <button
-                  type="button"
-                  className="button button-small"
-                  disabled={prevCursors.length === 0}
-                  onClick={() => {
-                    const previous = [...prevCursors];
-                    const target = previous.pop() ?? null;
-                    setPrevCursors(previous);
-                    setCursor(target);
-                  }}
-                >
-                  ← prev
-                </button>
-                <button
-                  type="button"
-                  className="button button-small"
-                  disabled={state.nextCursor === null}
-                  onClick={() => {
-                    setPrevCursors(boundPrevCursors([...prevCursors, cursor]));
-                    setCursor(state.nextCursor);
-                  }}
-                >
-                  next →
-                </button>
-              </span>
-            ) : null}
-          </div>
+            </section>
+          ) : null}
+          {paged ? (
+            <nav className="pager" aria-label="Pages">
+              <button
+                type="button"
+                className="button"
+                disabled={prevCursors.length === 0}
+                onClick={() =>
+                  goToPage(prevCursors.at(-1) ?? null, prevCursors.slice(0, -1))
+                }
+              >
+                Previous
+              </button>
+              <button
+                type="button"
+                className="button"
+                disabled={!data.next_cursor}
+                onClick={() =>
+                  goToPage(
+                    data.next_cursor ?? null,
+                    boundPrevCursors([...prevCursors, cursor]),
+                  )
+                }
+              >
+                Next
+              </button>
+            </nav>
+          ) : null}
         </>
-      ) : null}
+      )}
 
-      {state.kind === "ready" ? (
-        <p className="table-footline">
-          Revoked history may omit records older than 90 days or beyond 20
-          revoked keys per user.
-        </p>
+      {data && error && !badCursor ? (
+        <StaleToast onRetry={() => void reload()}>
+          Couldn&apos;t refresh, showing the last known keys.
+        </StaleToast>
       ) : null}
 
       {createOpen ? (
@@ -802,11 +755,15 @@ export function ApiKeysView() {
         >
           <form onSubmit={submitCreate} noValidate>
             <div className="field">
-              <label htmlFor={nameId}>Name</label>
+              <label className="label" htmlFor={nameId}>
+                Name
+              </label>
               <input
                 ref={nameRef}
                 id={nameId}
                 type="text"
+                className="input"
+                autoComplete="off"
                 value={createName}
                 aria-invalid={createError ? true : undefined}
                 aria-describedby={createError ? nameErrorId : undefined}
@@ -821,7 +778,6 @@ export function ApiKeysView() {
                 </p>
               ) : null}
             </div>
-
             <div className="dialog-actions">
               <button
                 type="button"
@@ -845,7 +801,7 @@ export function ApiKeysView() {
 
       {secret ? (
         <Dialog
-          title={`Key created — ${secret.name}`}
+          title={`Key created: ${secret.name}`}
           busy={secret.activation === "activating" || secret.canceling}
           onClose={closeSecret}
         >
@@ -854,53 +810,19 @@ export function ApiKeysView() {
             <code className="secret-value">{secret.secret}</code>
             <button
               type="button"
-              className={`button${secret.copied ? " button-confirmed" : ""}`}
+              className="button"
               disabled={secret.canceling}
               onClick={() => void copySecret()}
             >
-              {secret.copied ? "copied ✓" : "Copy"}
+              {secret.copied ? "Copied" : "Copy"}
             </button>
           </div>
           {secret.copyFailed ? (
             <p className="field-error" role="alert">
-              Copy failed — select the key text and copy it manually.
+              Copy failed. Select the key text and copy it manually.
             </p>
           ) : null}
-          {secret.activation === "pending" ? (
-            <p className="muted" role="status">
-              Store this key, then confirm to activate.
-            </p>
-          ) : secret.activation === "activating" ? (
-            <p className="muted" role="status">
-              activating key…
-            </p>
-          ) : secret.activation === "active" ? (
-            <p className="muted" role="status">
-              key active — ready to use
-            </p>
-          ) : secret.activation === "rejected" ? (
-            <p className="field-error" role="alert">
-              {secret.activationError}
-            </p>
-          ) : (
-            <p className="field-error" role="alert">
-              This key may not be active — the activation wasn&apos;t confirmed.
-              It cannot authenticate until activated.{" "}
-              <button
-                type="button"
-                className="link-button"
-                onClick={() => void activateKey(secret.keyId)}
-              >
-                Retry activation
-              </button>
-            </p>
-          )}
-          {secret.cancellationError ? (
-            <p className="field-error" role="alert">
-              {secret.cancellationError}
-            </p>
-          ) : null}
-          <label className="check-row">
+          <label className="checkbox-row">
             <input
               type="checkbox"
               disabled={secret.canceling}
@@ -919,12 +841,43 @@ export function ApiKeysView() {
             />
             I&apos;ve stored this key
           </label>
+          {secret.activation === "rejected" ? (
+            <p className="field-error" role="alert">
+              {secret.activationError}
+            </p>
+          ) : secret.activation === "failed" ? (
+            <p className="field-error" role="alert">
+              This key may not be active, because the activation wasn&apos;t
+              confirmed. It cannot authenticate until activated.
+            </p>
+          ) : null}
+          {secret.cancellationError ? (
+            <p className="field-error" role="alert">
+              {secret.cancellationError}
+            </p>
+          ) : null}
           {secret.closeWarned && !secret.acked ? (
             <p className="field-error" role="alert">
               Confirm storage before closing.
             </p>
           ) : null}
           <div className="dialog-actions">
+            <p className="muted dialog-status" role="status">
+              {secret.activation === "activating"
+                ? "Activating key…"
+                : secret.activation === "active" && secret.acked
+                  ? "Key active, ready to use"
+                  : null}
+            </p>
+            {secret.activation === "failed" ? (
+              <button
+                type="button"
+                className="button"
+                onClick={() => void activateKey(secret.keyId)}
+              >
+                Retry activation
+              </button>
+            ) : null}
             {secret.activation === "rejected" ? (
               <button
                 type="button"
@@ -961,11 +914,13 @@ export function ApiKeysView() {
           busy={reconciling}
           onClose={() => setReconcileTarget(null)}
         >
-          <p>Secret unavailable.</p>
-          <p className="muted">
+          <p>
             Stored it? Activate. Otherwise cancel. Pending keys cannot sign in
-            and expire{" "}
-            {formatDateTime(reconcileTarget.pending_expires_at ?? null)}.
+            and expire
+            {reconcileTarget.pending_expires_at
+              ? ` ${dates.exact(reconcileTarget.pending_expires_at)}`
+              : ""}
+            .
           </p>
           {reconcileError ? (
             <p className="field-error" role="alert">
@@ -983,11 +938,11 @@ export function ApiKeysView() {
             </button>
             <button
               type="button"
-              className="button button-danger"
+              className="button"
               disabled={reconciling}
               onClick={() => void reconcileCancel()}
             >
-              {reconciling ? "Working…" : "Cancel key"}
+              Cancel key
             </button>
             {reconcileRetryable ? (
               <button
@@ -996,7 +951,7 @@ export function ApiKeysView() {
                 disabled={reconciling}
                 onClick={() => void reconcileActivate()}
               >
-                Activate — I stored it
+                Activate
               </button>
             ) : null}
           </div>
@@ -1014,19 +969,10 @@ export function ApiKeysView() {
           busy={revoking}
           onClose={() => setRevokeTarget(null)}
         >
-          {revokeTarget.status === "pending" ? (
-            <p>This key is inactive. Cancelling removes it.</p>
-          ) : (
-            <p>
-              Requests with this key fail immediately. This cannot be undone.
-            </p>
-          )}
-          <p className="muted cell-mono">
-            {maskKey(revokeTarget.prefix, revokeTarget.last_four)}
-            {isAdmin && revokeTarget.ownerName
-              ? ` · owner ${revokeTarget.ownerName}`
-              : ""}{" "}
-            · last used {formatDateTime(revokeTarget.last_used_at)}
+          <p>
+            {revokeTarget.status === "pending"
+              ? "This key is inactive. Cancelling removes it."
+              : "Requests with this key fail immediately. This cannot be undone."}
           </p>
           {revokeError ? (
             <p className="field-error" role="alert">
@@ -1059,6 +1005,6 @@ export function ApiKeysView() {
           </div>
         </Dialog>
       ) : null}
-    </section>
+    </div>
   );
 }

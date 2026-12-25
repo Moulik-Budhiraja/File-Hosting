@@ -1,3 +1,5 @@
+import { fileURLToPath } from "node:url";
+
 import { canonicalPublicOrigin, DEFAULT_PUBLIC_ORIGIN } from "./public-url.js";
 
 const publicUrl = canonicalPublicOrigin(
@@ -55,7 +57,11 @@ const apiSecurityHeaders = [
 /** @type {import("next").NextConfig} */
 const config = {
   output: "standalone",
+  // Without this, a lockfile in any parent folder moves the standalone output.
+  outputFileTracingRoot: fileURLToPath(new URL(".", import.meta.url)),
   poweredByHeader: false,
+  // Styles arrive with the page, so the first screen takes one round trip.
+  experimental: { inlineCss: true },
   serverExternalPackages: ["ffmpeg-static", "ffprobe-static"],
   outputFileTracingIncludes: {
     "/*": [
@@ -89,11 +95,11 @@ const config = {
       { source: "/:path*", headers: globalSecurityHeaders },
       { source: "/", headers: appSecurityHeaders },
       {
-        source: "/(login|files|users|keys|account)",
+        source: "/(login|files|users|keys|account|system|overview|more)",
         headers: appSecurityHeaders,
       },
       {
-        source: "/(login|files|users|keys|account)/:path*",
+        source: "/(login|files|users|keys|account|system|overview|more)/:path*",
         headers: appSecurityHeaders,
       },
       { source: "/api/:path*", headers: apiSecurityHeaders },

@@ -6,7 +6,6 @@ import { Dialog } from "./Dialog";
 
 interface SecretOnceDialogProps {
   title: string;
-  tag: string;
   intro: string;
   secret: string;
   acknowledgement: string;
@@ -17,7 +16,6 @@ interface SecretOnceDialogProps {
 // explicit acknowledgement, or a second Escape after a discard warning.
 export function SecretOnceDialog({
   title,
-  tag,
   intro,
   secret,
   acknowledgement,
@@ -47,28 +45,20 @@ export function SecretOnceDialog({
   }
 
   return (
-    <Dialog
-      title={title}
-      titleAdornment={<span className="tag tag-success">{tag}</span>}
-      onClose={close}
-    >
+    <Dialog title={title} onClose={close}>
       <p>{intro}</p>
       <div className="secret-block">
         <code className="secret-value">{secret}</code>
-        <button
-          type="button"
-          className={`button${copied ? " button-confirmed" : ""}`}
-          onClick={() => void copy()}
-        >
-          {copied ? "copied ✓" : "Copy"}
+        <button type="button" className="button" onClick={() => void copy()}>
+          {copied ? "Copied" : "Copy"}
         </button>
       </div>
       {copyFailed ? (
         <p className="field-error" role="alert">
-          Copy failed — select the value and copy it manually.
+          Copy failed. Select the value and copy it manually.
         </p>
       ) : null}
-      <label className="check-row">
+      <label className="checkbox-row">
         <input
           type="checkbox"
           checked={acked}

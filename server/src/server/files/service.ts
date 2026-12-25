@@ -20,13 +20,20 @@ import type { FilesConfig } from "./config";
 import { FileRepository } from "./database";
 import { AppError } from "./errors";
 import { generateFileId } from "./id";
-import type { DerivativeProfileName } from "./image-derivative-contract";
+import {
+  actualMimeType,
+  DERIVATIVE_IMAGE_MIME_TYPES,
+  hasStoredDerivatives,
+  type DerivativeProfileName,
+} from "./image-derivative-contract";
 import { removeImageDerivatives } from "./image-derivative-storage";
+import { readImageSize } from "./image-size";
 import { openSafeStoredFile } from "./safe-storage";
 import { TransferRegistry, type ActiveTransfer } from "./transfers";
 import { removePreviewArtifact } from "./preview-artifact-storage";
 import type {
   FileMetadata,
+  ImageSize,
   ListFilesOptions,
   ListFilesResult,
   StoredFile,
@@ -37,16 +44,6 @@ import type {
 
 const TEMP_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 const FREE_SPACE_CHECK_INTERVAL = 16 * 1024 * 1024;
-const DERIVATIVE_RASTER_MIME_TYPES = new Set([
-  "image/avif",
-  "image/gif",
-  "image/heic",
-  "image/heif",
-  "image/jpeg",
-  "image/png",
-  "image/tiff",
-  "image/webp",
-]);
 
 function availableBytes(stats: Awaited<ReturnType<typeof statfs>>): bigint {
   return BigInt(stats.bavail) * BigInt(stats.bsize);
@@ -191,6 +188,7 @@ export class FileService {
     const handle = await open(tempPath, "wx", 0o600);
     const checksum = createHash("sha256");
     let size = 0;
+    let hasZeroByte = false;
     let bytesAtLastCapacityCheck = 0;
     let closed = false;
     const transferId = this.transfers.begin(
@@ -226,6 +224,7 @@ export class FileService {
 
         this.transfers.progress(transferId, chunk.length);
         checksum.update(chunk);
+        hasZeroByte ||= chunk.includes(0);
         let offset = 0;
         while (offset < chunk.length) {
           const written = await handle.write(
@@ -266,7 +265,10 @@ export class FileService {
         id,
         name: options.name,
         size,
-        mimeType: normalizeMimeType(options.name, options.mimeType),
+        mimeType: actualMimeType(
+          normalizeMimeType(options.name, options.mimeType),
+          hasZeroByte,
+        ),
         sha256: checksum.digest("hex"),
         visibility: options.visibility,
         ownerId: options.ownerId ?? null,
@@ -284,7 +286,7 @@ export class FileService {
         return await this.repository.insert(
           file,
           options.tags,
-          DERIVATIVE_RASTER_MIME_TYPES.has(file.mimeType),
+          hasStoredDerivatives(file.mimeType),
         );
       } catch (cause) {
         await removePreviewArtifact(this, candidate).catch(() => undefined);
@@ -308,15 +310,32 @@ export class FileService {
     return this.repository.get(id);
   }
 
+  /** The original's pixel size, read from its header without decoding it. */
+  async imageDimensions(file: StoredFile): Promise<ImageSize | null> {
+    if (!DERIVATIVE_IMAGE_MIME_TYPES.includes(file.mimeType)) return null;
+    const [size, shown] = await Promise.all([
+      readImageSize(this.storagePath(file)).catch(() => null),
+      this.repository.getDerivative(file.id, "standard"),
+    ]);
+    if (!size || !shown) return size;
+    // Camera photos can be stored sideways. The rendered copy is upright. A
+    // nearly square one can round to a square copy, which says nothing.
+    return Math.sign(size.width - size.height) *
+      Math.sign(shown.width - shown.height) <
+      0
+      ? { width: size.height, height: size.width }
+      : size;
+  }
+
   async getDerivative(id: string, profile: DerivativeProfileName) {
     return this.repository.getDerivative(id, profile);
   }
 
-  async openDerivativeObject(derivative: {
+  async readDerivativeObject(derivative: {
     storageKey: string;
     size: number;
     sha256: string;
-  }) {
+  }): Promise<Buffer<ArrayBuffer>> {
     if (
       !/^\.image-derivatives\/[0-9A-Za-z]{7}\/image-derivatives-v1\/[0-9a-f-]{36}\/(thumbnail|small|standard)\.webp$/u.test(
         derivative.storageKey,
@@ -336,10 +355,9 @@ export class FileService {
         createHash("sha256").update(bytes).digest("hex") !== derivative.sha256
       )
         throw new Error("derivative object digest mismatch");
-      return handle;
-    } catch (error) {
+      return bytes;
+    } finally {
       await handle.close();
-      throw error;
     }
   }
 

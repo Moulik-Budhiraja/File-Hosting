@@ -30,6 +30,7 @@ import { loadConfig } from "./config";
 import { decodeCursor, encodeCursor, FileRepository } from "./database";
 import { AppError } from "./errors";
 import { generateFileId } from "./id";
+import { processNextDerivativeJob } from "./image-derivative-worker";
 import { parseRangeHeader } from "./range";
 import { FileService } from "./service";
 import { processNextUnfurlArtifactJob } from "./unfurl-artifact-worker";
@@ -270,6 +271,34 @@ describe("file service and HTTP routes", { concurrency: false }, () => {
     await rm(directory, { recursive: true, force: true });
   });
 
+  it("finds names and tags whatever the case of their letters", async () => {
+    const upload = (name: string, tags: string[]) =>
+      service.upload(chunks("x"), {
+        name,
+        tags,
+        visibility: "public",
+        archive: null,
+        mimeType: "text/plain",
+        contentLength: 1,
+      });
+    await upload("Été à Paris.txt", []);
+    await upload("plage.txt", ["ÉTÉ"]);
+    await upload("Ete.txt", []);
+    const find = async (q: string) =>
+      (await service.list({ q, tags: [], limit: 100 })).files
+        .map((file) => file.name)
+        .sort();
+    for (const q of ["Été", "été", "ÉTÉ", "éTé"])
+      assert.deepEqual(await find(q), ["plage.txt", "Été à Paris.txt"], q);
+    for (const q of ["été à", "ÉTÉ À PARIS", "Été À p"])
+      assert.deepEqual(await find(q), ["Été à Paris.txt"], q);
+    assert.deepEqual(await find("été_à"), []);
+    for (const name of ["İstanbul.txt", "STRAẞE.txt", "ΟΔΟΣ.txt"]) {
+      await upload(name, []);
+      assert.deepEqual(await find(name), [name]);
+    }
+  });
+
   it("streams an upload, hashes it, stores tags, and atomically persists bytes", async () => {
     const file = await service.upload(chunks("hello ", "world"), {
       name: "hello.txt",
@@ -387,6 +416,29 @@ describe("file service and HTTP routes", { concurrency: false }, () => {
     });
     assert.ok(secondPage.files.length >= 2);
     assert.notEqual(secondPage.files[0]?.id, firstPage.files[0]?.id);
+  });
+
+  it("finds a Mac screenshot by its time, typed with an ordinary space", async () => {
+    // macOS puts U+202F before PM.
+    const name = "Screenshot 2026-12-25 at 3.04.05\u202fPM.png";
+    await service.upload(chunks("picture"), {
+      name,
+      tags: [],
+      visibility: "private",
+      archive: null,
+      mimeType: "image/png",
+      contentLength: 7,
+    });
+    for (const q of ["3.04.05 PM", "3.04.05\u202fpm", "05\u00a0PM"]) {
+      const found = await service.list({ q, tags: [], limit: 100 });
+      assert.deepEqual(
+        found.files.map((file) => file.name),
+        [name],
+        JSON.stringify(q),
+      );
+    }
+    const other = await service.list({ q: "3.04.05PM", tags: [], limit: 100 });
+    assert.equal(other.files.length, 0);
   });
 
   it("applies add, remove, and set tag operations with visibility changes", async () => {
@@ -614,6 +666,26 @@ describe("file service and HTTP routes", { concurrency: false }, () => {
       html,
       /class="pdf-page-preview"[^>]+src="data:image\/png;base64,/u,
     );
+
+    while (!(await service.getDerivative(pdf.id, "standard")))
+      assert.equal(
+        await processNextDerivativeJob(service, "pdf-share-page-worker"),
+        true,
+      );
+    await service.update(pdf.id, { visibility: "private" });
+    const stored = await previewFile(
+      new Request(`http://localhost/${pdf.id}`, { headers: AUTHORIZATION }),
+      routeContext(pdf.id),
+    );
+    const storedHtml = await stored.text();
+    assert.match(
+      storedHtml,
+      new RegExp(
+        `href="/raw/${pdf.id}"><img class="pdf-page-preview" src="/raw/${pdf.id}/standard"`,
+        "u",
+      ),
+    );
+    assert.doesNotMatch(storedHtml, /data:image/u);
   });
 
   it("serves raw bytes, byte ranges, HEAD, security headers, and no-store caching", async () => {
@@ -986,7 +1058,7 @@ describe("file service and HTTP routes", { concurrency: false }, () => {
     );
   });
 
-  it("serves a branded HTML unavailable page with exact status/body indistinguishability", async () => {
+  it("serves one unavailable page with exact status/body indistinguishability", async () => {
     // Upload a private file owned by a real user; anonymous and
     // unauthorized-member previews must be byte-identical to a missing id.
     const denialOwner = await service.auth.createUser({
@@ -1038,10 +1110,8 @@ describe("file service and HTTP routes", { concurrency: false }, () => {
     );
     assert.equal(bodies[0], bodies[1]);
     assert.equal(bodies[0], bodies[2]);
-    assert.match(bodies[0]!, /404 · NOT FOUND/u);
-    assert.match(bodies[0]!, /<p class="brand">fs-server<\/p>/u);
     assert.match(bodies[0]!, /doesn't exist or you don't have access/u);
-    // The branded page carries the same defensive headers as previews.
+    // The page carries the same defensive headers as previews.
     assert.equal(
       anonymousMissing.headers.get("x-content-type-options"),
       "nosniff",

@@ -21,7 +21,9 @@ const executable =
 if (!executable) process.exit(64);
 
 const result = spawnSync(executable, process.argv.slice(3), {
-  env: process.env,
+  // The packaged Linux tools are linked statically and crash when they load
+  // the system's character set modules, which every MPEG-TS file makes them do.
+  env: { ...process.env, GCONV_PATH: "/nonexistent" },
   maxBuffer: 8 * 1024 * 1024,
   stdio: ["ignore", "pipe", "ignore"],
   timeout: 20_000,

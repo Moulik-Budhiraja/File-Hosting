@@ -33,11 +33,35 @@ if (Number.isFinite(keepAliveTimeout) && keepAliveTimeout > 0) {
   server.keepAliveTimeout = keepAliveTimeout;
 }
 
+/**
+ * Next passes a route's headers on as one-item lists, which its own gzip does
+ * not recognise, and drops the length a download declares. Put both right, so
+ * pages and lists travel compressed and a browser can show how much is left.
+ *
+ * @param {import("node:http").IncomingMessage} req
+ * @param {import("node:http").ServerResponse} res
+ */
+function repairRouteHeaders(req, res) {
+  // Files go out exactly as stored: a byte range of a compressed one is wrong.
+  const isFile = req.url?.startsWith("/raw/") ?? false;
+  const setHeader = res.setHeader;
+  res.setHeader = (name, value) => {
+    const key = name.toLowerCase();
+    const only = Array.isArray(value) && value.length === 1 ? value[0] : value;
+    if (key === "x-file-length")
+      return setHeader.call(res, "Content-Length", only);
+    if (key === "content-type" && !isFile)
+      return setHeader.call(res, name, only);
+    return setHeader.call(res, name, value);
+  };
+}
+
 const app = next({ dev: false, dir, hostname, port, httpServer: server });
 await app.prepare();
 const handle = app.getRequestHandler();
 server.on("request", async (req, res) => {
   try {
+    repairRouteHeaders(req, res);
     await handle(req, res);
   } catch (error) {
     console.error(error);

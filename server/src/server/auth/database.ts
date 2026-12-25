@@ -1,6 +1,6 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 
-import { createClient, type Client, type Row } from "@libsql/client";
+import type { Client, Row } from "@libsql/client";
 
 import { SESSION_IDLE_HOURS, SESSION_MAX_DAYS } from "@/lib/session-policy";
 
@@ -10,6 +10,8 @@ import {
   beginWriteTransaction,
   closeWriteTransaction,
   configuredWrite,
+  DatabaseWriteAdmissionError,
+  openDatabase,
   runDatabaseWrite,
 } from "../database/write-transaction";
 import { hashPassword, normalizeUsername, verifyPassword } from "./password";
@@ -308,6 +310,34 @@ function runAuthMigrationsExclusive<T>(task: () => Promise<T>): Promise<T> {
 }
 
 export const SESSION_IDLE_TTL_MS = SESSION_IDLE_HOURS * 60 * 60 * 1000;
+/** How often use of a session or key is written down. */
+export const ACTIVITY_INTERVAL_MS = 60 * 1000;
+
+/** Lets one of many requests in the same moment record that someone is there. */
+class ActivityClaims {
+  private readonly claims = new Map<string, number>();
+
+  claim(key: string, now: Date): boolean {
+    const at = now.getTime();
+    const age = at - (this.claims.get(key) ?? -Infinity);
+    if (age >= 0 && age < ACTIVITY_INTERVAL_MS) return false;
+    if (this.claims.size >= 10_000) this.claims.clear();
+    this.claims.set(key, at);
+    return true;
+  }
+
+  /** Leaves it to the next request when this one's write failed. Having no
+   * turn to write is no reason to turn anyone away. */
+  async record(key: string, write: () => Promise<unknown>): Promise<void> {
+    try {
+      await write();
+    } catch (error) {
+      this.claims.delete(key);
+      if (!(error instanceof DatabaseWriteAdmissionError)) throw error;
+    }
+  }
+}
+
 export const SESSION_MAX_TTL_MS = SESSION_MAX_DAYS * 24 * 60 * 60 * 1000;
 export const TEMPORARY_PASSWORD_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const LOGIN_WINDOW_MS = 15 * 60 * 1000;
@@ -342,6 +372,7 @@ function userFromRow(row: Row): User {
 }
 
 export class AuthRepository {
+  private readonly activity = new ActivityClaims();
   private constructor(
     private readonly client: Client,
     private readonly databaseUrl: string,
@@ -353,7 +384,7 @@ export class AuthRepository {
     options: AuthRepositoryOptions = {},
   ): Promise<AuthRepository> {
     await prepareLocalDatabaseDirectory(databaseUrl);
-    const client = createClient({ url: databaseUrl, intMode: "number" });
+    const client = openDatabase(databaseUrl);
     await client.execute("PRAGMA foreign_keys = OFF");
     await client.execute("PRAGMA busy_timeout = 5000");
     await runDatabaseWrite(databaseUrl, () =>
@@ -2016,19 +2047,39 @@ export class AuthRepository {
     const idleExpiresAt = new Date(
       now.getTime() + SESSION_IDLE_TTL_MS,
     ).toISOString();
-    const selectLiveUser = async (): Promise<User | null> => {
+    const selectLive = async (): Promise<{
+      user: User;
+      lastSeenAt: string;
+    } | null> => {
       const result = await this.client.execute({
-        sql: `SELECT u.* FROM sessions s
+        sql: `SELECT u.*, s.last_seen_at AS session_last_seen_at FROM sessions s
           JOIN users u ON u.id = s.user_id
           WHERE s.token_digest = ? AND s.revoked_at IS NULL
             AND s.expires_at > ? AND s.idle_expires_at > ? AND u.active = 1`,
         args: [digest(token), nowIso, nowIso],
       });
-      return result.rows[0] ? userFromRow(result.rows[0]) : null;
+      const row = result.rows[0];
+      return row
+        ? {
+            user: userFromRow(row),
+            lastSeenAt: stringColumn(row, "session_last_seen_at"),
+          }
+        : null;
     };
-    if (!slide) return selectLiveUser();
-    return this.runExclusive(async () => {
-      await this.safeExecute({
+    const live = await selectLive();
+    // A page of thumbnails is many requests in one moment. Recording activity
+    // once a minute keeps them all off the write lock, and moves the 12 hour
+    // idle limit by a minute at most.
+    if (
+      !live ||
+      !slide ||
+      now.getTime() - Date.parse(live.lastSeenAt) < ACTIVITY_INTERVAL_MS ||
+      !this.activity.claim(digest(token), now)
+    ) {
+      return live?.user ?? null;
+    }
+    await this.activity.record(digest(token), () =>
+      this.safeExecute({
         sql: `UPDATE sessions
           SET last_seen_at = ?,
               idle_expires_at = CASE WHEN expires_at < ? THEN expires_at ELSE ? END
@@ -2050,9 +2101,10 @@ export class AuthRepository {
           nowIso,
           nowIso,
         ],
-      });
-      return selectLiveUser();
-    });
+      }),
+    );
+    // Signed out or changed while this waited for its turn to write.
+    return (await selectLive())?.user ?? null;
   }
 
   async sessionInfo(
@@ -2650,51 +2702,44 @@ export class AuthRepository {
   async resolveApiKey(secret: string, now = new Date()): Promise<User | null> {
     const keyDigest = digest(secret);
     const nowIso = now.toISOString();
-    return this.runExclusive(async () => {
-      const transaction = await beginWriteTransaction(this.client, {
-        retryBusy: true,
-        foreignKeys: true,
+    const selectLive = async () => {
+      const result = await this.client.execute({
+        sql: `SELECT k.id AS key_id, k.last_used_at AS key_last_used_at,
+          u.id, u.username, u.role, u.active, u.created_at, u.updated_at, u.password_changed_at, u.temporary_password_expires_at
+        FROM api_keys k JOIN users u ON u.id = k.user_id
+        WHERE k.key_digest = ? AND k.revoked_at IS NULL
+          AND k.status = 'active'
+          AND (k.expires_at IS NULL OR k.expires_at > ?) AND u.active = 1`,
+        args: [keyDigest, nowIso],
       });
-      try {
-        const result = await transaction.execute({
-          sql: `SELECT k.id AS key_id, u.id, u.username, u.role, u.active, u.created_at, u.updated_at, u.password_changed_at, u.temporary_password_expires_at
-            FROM api_keys k JOIN users u ON u.id = k.user_id
-            WHERE k.key_digest = ? AND k.revoked_at IS NULL
-              AND k.status = 'active'
-              AND (k.expires_at IS NULL OR k.expires_at > ?) AND u.active = 1`,
-          args: [keyDigest, nowIso],
-        });
-        const row = result.rows[0];
-        if (!row) {
-          await transaction.commit();
-          return null;
-        }
-        const recorded = await transaction.execute({
-          sql: `UPDATE api_keys SET last_used_at = ?
-            WHERE id = ? AND key_digest = ? AND revoked_at IS NULL
-              AND status = 'active'
-              AND (expires_at IS NULL OR expires_at > ?)
-              AND EXISTS (
-                SELECT 1 FROM users
-                WHERE users.id = api_keys.user_id AND users.active = 1
-              )`,
-          args: [nowIso, stringColumn(row, "key_id"), keyDigest, nowIso],
-        });
-        if (recorded.rowsAffected !== 1) {
-          await transaction.commit();
-          return null;
-        }
-        await transaction.commit();
-        return userFromRow(row);
-      } catch (error) {
-        await transaction.rollback();
-        throw error;
-      } finally {
-        await closeWriteTransaction(this.client, transaction, {
-          foreignKeys: true,
-        });
-      }
-    });
+      return result.rows[0];
+    };
+    const row = await selectLive();
+    if (!row) return null;
+    const lastUsedAt = row.key_last_used_at;
+    if (
+      (typeof lastUsedAt === "string" &&
+        now.getTime() - Date.parse(lastUsedAt) < ACTIVITY_INTERVAL_MS) ||
+      !this.activity.claim(keyDigest, now)
+    ) {
+      return userFromRow(row);
+    }
+    await this.activity.record(keyDigest, () =>
+      this.safeExecute({
+        sql: `UPDATE api_keys SET last_used_at = ?
+        WHERE id = ? AND key_digest = ? AND revoked_at IS NULL
+          AND status = 'active'
+          AND (expires_at IS NULL OR expires_at > ?)
+          AND EXISTS (
+            SELECT 1 FROM users
+            WHERE users.id = api_keys.user_id AND users.active = 1
+          )`,
+        args: [nowIso, stringColumn(row, "key_id"), keyDigest, nowIso],
+      }),
+    );
+    // The key or the person may have changed while this waited to write.
+    const current = await selectLive();
+    return current ? userFromRow(current) : null;
   }
 
   async listApiKeys(

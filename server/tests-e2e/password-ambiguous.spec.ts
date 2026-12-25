@@ -35,7 +35,7 @@ test("a committed password change with a lost response reports an unknown outcom
     .fill(member.password);
   await page.getByLabel("New password", { exact: true }).fill(replacement);
   await page
-    .getByLabel("Confirm new password", { exact: true })
+    .getByLabel("New password again", { exact: true })
     .fill(replacement);
   await page.getByRole("button", { name: "Change password" }).click();
 
@@ -122,7 +122,7 @@ test("a delivered server error reports password not changed and keeps the form u
     .getByLabel("New password", { exact: true })
     .fill("replacement-fixture-credential");
   await page
-    .getByLabel("Confirm new password", { exact: true })
+    .getByLabel("New password again", { exact: true })
     .fill("replacement-fixture-credential");
   await page.getByRole("button", { name: "Change password" }).click();
 
@@ -170,7 +170,7 @@ test("a revoked session 401 asks for re-authentication without blaming the curre
     .getByLabel("New password", { exact: true })
     .fill("replacement-fixture-credential");
   await page
-    .getByLabel("Confirm new password", { exact: true })
+    .getByLabel("New password again", { exact: true })
     .fill("replacement-fixture-credential");
   // Kill the session cookie after the page is fully interactive: the next
   // POST reaches the real route and gets a real 401 "unauthorized".
@@ -240,7 +240,7 @@ test("a committed change hidden by an unstructured gateway 502 stays conservativ
     .fill(member.password);
   await page.getByLabel("New password", { exact: true }).fill(replacement);
   await page
-    .getByLabel("Confirm new password", { exact: true })
+    .getByLabel("New password again", { exact: true })
     .fill(replacement);
   await page.getByRole("button", { name: "Change password" }).click();
 
@@ -280,7 +280,7 @@ test("editing judged password values clears stale field errors", async ({
 
   const current = page.getByLabel("Current password", { exact: true });
   const next = page.getByLabel("New password", { exact: true });
-  const confirmation = page.getByLabel("Confirm new password", { exact: true });
+  const confirmation = page.getByLabel("New password again", { exact: true });
   await current.fill("definitely-wrong-password");
   await next.fill("replacement-fixture-credential");
   await confirmation.fill("replacement-fixture-credential");

@@ -117,7 +117,7 @@ test("nested app fallbacks receive one complete framing-denial policy", async ()
   const rules = await loadHeaderRules("https://files.example.test");
   const nestedAppRule = ruleFor(
     rules,
-    "/(login|files|users|keys|account)/:path*",
+    "/(login|files|users|keys|account|system|overview|more)/:path*",
   );
 
   assert.deepEqual(headerValues(nestedAppRule, "x-frame-options"), ["DENY"]);

@@ -40,7 +40,7 @@ async function keepOnlyFixtureAdminActive(baseURL: string) {
   await api.dispose();
 }
 
-test("desktop last-admin detail is protected while role conflict remains keyboard reachable", async ({
+test("the last admin can be neither disabled nor demoted, and is told what to do instead", async ({
   context,
   page,
   baseURL,
@@ -49,45 +49,65 @@ test("desktop last-admin detail is protected while role conflict remains keyboar
   const member = await ensureUser(baseURL!, "detail-active-member", "member");
   await signInContext(context, baseURL!, ADMIN.username, ADMIN.password);
   await page.goto("/users");
+  const changes: string[] = [];
+  page.on("request", (request) => {
+    if (request.method() === "PATCH") changes.push(request.url());
+  });
 
-  await page.getByRole("button", { name: /e2e-admin · you/ }).click();
-  const actions = page.getByRole("region", { name: "Admin actions" });
-  await expect(
-    actions.getByText("last admin · protected — cannot disable"),
-  ).toBeVisible();
-  await expect(
-    actions.getByRole("button", { name: "Disable account…" }),
-  ).toHaveCount(0);
+  await page.getByRole("button", { name: ADMIN.username }).click();
+  const panel = page.getByRole("complementary", { name: ADMIN.username });
+  await panel.getByRole("button", { name: "Disable account" }).click();
+  const cannotDisable = page.getByRole("dialog", {
+    name: `Can't disable ${ADMIN.username}`,
+  });
+  await expect(cannotDisable).toContainText("is the last active admin");
+  await cannotDisable.getByRole("button", { name: "OK" }).click();
 
-  const changeRole = actions.getByRole("button", { name: "Change role…" });
-  await changeRole.focus();
-  await expect(changeRole).toBeFocused();
+  // From the keyboard, focus comes back to the control that was used.
+  const demote = panel.getByRole("button", { name: "Member" });
+  await demote.focus();
   await page.keyboard.press("Enter");
-  const confirm = page.getByRole("dialog", {
-    name: "Make e2e-admin a member?",
+  const cannotDemote = page.getByRole("dialog", {
+    name: `Can't demote ${ADMIN.username}`,
   });
-  await expect(confirm).toBeVisible();
-  await confirm.getByRole("button", { name: "Change role" }).click();
-  const conflict = page.getByRole("dialog", {
-    name: "Can't demote e2e-admin",
-  });
-  await expect(
-    conflict.getByText("e2e-admin is the last active admin."),
-  ).toBeVisible();
-  await conflict.getByRole("button", { name: "OK" }).click();
-  await expect(changeRole).toBeFocused();
+  await expect(cannotDemote).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(cannotDemote).toHaveCount(0);
+  await expect(demote).toBeFocused();
+  await expect(demote).toHaveAttribute("aria-pressed", "false");
 
-  await page
-    .getByRole("button", { name: member.username, exact: true })
-    .click();
+  // The way out leads to the people who could be promoted.
+  await page.keyboard.press("Enter");
+  await cannotDemote.getByRole("button", { name: "View members" }).click();
   await expect(
-    page
-      .getByRole("region", { name: "Admin actions" })
-      .getByRole("button", { name: "Disable account…" }),
-  ).toBeVisible();
+    page.getByRole("button", { name: "Members", exact: true }),
+  ).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByRole("button", { name: ADMIN.username })).toHaveCount(
+    0,
+  );
+  expect(changes).toEqual([]);
+
+  // Anyone else can be disabled, once it is confirmed.
+  await page.getByRole("button", { name: member.username }).click();
+  await page.getByRole("button", { name: "Disable account" }).click();
+  const confirm = page.getByRole("dialog", {
+    name: `Disable ${member.username}?`,
+  });
+  await confirm.getByRole("button", { name: "Cancel" }).click();
+  await expect(confirm).toHaveCount(0);
+  expect(changes).toEqual([]);
+
+  // The server holds the same line for a request that skips the page.
+  const direct = await context.request.get("/api/auth/me");
+  const { user } = (await direct.json()) as { user: { id: string } };
+  const refused = await context.request.patch(`/api/users/${user.id}`, {
+    data: { role: "member" },
+    headers: { origin: baseURL! },
+  });
+  expect(refused.status()).toBe(409);
 });
 
-test("mobile rows retain protected last-admin and active-member actions", async ({
+test("on a phone a person opens as a sheet with the same protection", async ({
   context,
   page,
   baseURL,
@@ -98,23 +118,36 @@ test("mobile rows retain protected last-admin and active-member actions", async 
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto("/users");
 
-  const adminRow = page
-    .getByRole("button", { name: /e2e-admin · you/ })
-    .locator("xpath=ancestor::tr");
-  await expect(adminRow).toContainText("last admin");
-  await expect(adminRow).toContainText("protected");
-  await expect(
-    adminRow.getByRole("button", { name: /Actions for e2e-admin/ }),
-  ).toHaveCount(0);
-
-  const memberRow = page
-    .getByRole("button", { name: member.username, exact: true })
-    .locator("xpath=ancestor::tr");
-  await memberRow
-    .getByRole("button", { name: `Actions for ${member.username}` })
+  await page.getByRole("button", { name: ADMIN.username }).click();
+  await page
+    .getByRole("dialog", { name: ADMIN.username, exact: true })
+    .getByRole("button", { name: "Disable account" })
     .click();
-  const sheet = page.getByRole("dialog", { name: member.username });
+  const conflict = page.getByRole("dialog", {
+    name: `Can't disable ${ADMIN.username}`,
+  });
+  await expect(conflict).toBeVisible();
+  await conflict.getByRole("button", { name: "OK" }).click();
+  await page
+    .getByRole("dialog", { name: ADMIN.username, exact: true })
+    .getByRole("button", { name: "Close" })
+    .click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+
+  await page.getByRole("button", { name: member.username }).click();
+  const sheet = page.getByRole("dialog", {
+    name: member.username,
+    exact: true,
+  });
+  await sheet.getByRole("button", { name: "Disable account" }).click();
+  await page
+    .getByRole("dialog", { name: `Disable ${member.username}?` })
+    .getByRole("button", { name: "Disable account" })
+    .click();
+  await expect(page.getByText("Account disabled.")).toBeVisible();
+  // The sheet makes room for the row it changed.
+  await expect(page.getByRole("dialog")).toHaveCount(0);
   await expect(
-    sheet.getByRole("button", { name: "Disable account…" }),
-  ).toBeVisible();
+    page.getByRole("row", { name: new RegExp(member.username, "u") }),
+  ).toContainText("disabled");
 });

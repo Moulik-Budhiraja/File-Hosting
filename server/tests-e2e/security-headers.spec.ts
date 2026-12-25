@@ -11,7 +11,17 @@ import {
 // P2-10 regression: the app shell needs defensive headers without
 // weakening the file-serving routes' route-specific policies.
 
-const APP_ROUTES = ["/login", "/files", "/users", "/keys", "/account", "/"];
+const APP_ROUTES = [
+  "/login",
+  "/files",
+  "/users",
+  "/keys",
+  "/account",
+  "/system",
+  "/overview",
+  "/more",
+  "/",
+];
 const EXPECTED_HSTS = "max-age=31536000; includeSubDomains";
 const EXPECT_HSTS = process.env.E2E_PUBLIC_URL?.startsWith("https://") ?? false;
 
@@ -215,7 +225,13 @@ test("a real PDF renders as an inline first-page raster while hostile raw framin
   await page.goto(`/${pdf.id}`);
   const pdfPreview = page.locator("img.pdf-page-preview");
   await expect(pdfPreview).toBeVisible();
-  await expect(pdfPreview).toHaveAttribute("src", /^data:image\/png;base64,/u);
+  // The page may only show pictures of its own or ones inside it.
+  const drawn = await pdfPreview.evaluate((image: HTMLImageElement) =>
+    image.decode().then(() => image.currentSrc),
+  );
+  expect(drawn).toMatch(
+    new RegExp(`^(data:image/|${baseURL!}/raw/${pdf.id}/)`, "u"),
+  );
   await expect(pdfPreview).toHaveAttribute(
     "alt",
     "First page of metadata-not-extension.txt",
@@ -269,7 +285,9 @@ test("the app cannot be framed", async ({ context, page, baseURL }) => {
     await signInContext(context, baseURL!, ADMIN.username, ADMIN.password);
     // Sanity: the authenticated app itself renders for this session.
     await page.goto(targetPath);
-    await expect(page.getByRole("heading", { name: "Files" })).toBeVisible();
+    await expect(
+      page.getByRole("heading", { name: "All files" }),
+    ).toBeVisible();
   }
 
   // An attacker page embedding the console must get a blocked frame.
@@ -289,7 +307,7 @@ test("the app cannot be framed", async ({ context, page, baseURL }) => {
         return false;
       }
     },
-    EXPECT_HSTS ? "Sign in" : "Files",
+    EXPECT_HSTS ? "Sign in" : "All files",
   );
   expect(frameRendered).toBe(false);
 });

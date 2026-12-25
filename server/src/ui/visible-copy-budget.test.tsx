@@ -17,9 +17,16 @@ function productionTsxFiles(directory: string): string[] {
   });
 }
 
+// Messages about changing and uploading files are written next to the requests.
+const messageFiles = ["file-actions.ts", "uploads.ts"].map((name) =>
+  join(src, "lib", name),
+);
+
 test("authenticated console source stays within the visible-copy budget", () => {
-  const sourceOwnedCopy = [join(src, "app"), join(src, "ui")]
-    .flatMap(productionTsxFiles)
+  const sourceOwnedCopy = [
+    ...[join(src, "app"), join(src, "ui")].flatMap(productionTsxFiles),
+    ...messageFiles,
+  ]
     .map((path) => readFileSync(path, "utf8"))
     .join("\n")
     .replace(/\/\*[\s\S]*?\*\//g, " ")
@@ -54,10 +61,11 @@ test("authenticated console source stays within the visible-copy budget", () => 
   }
 });
 
-test("V5 decision copy is exact and narration-free", () => {
-  const productionFiles = [join(src, "app"), join(src, "ui")]
-    .flatMap(productionTsxFiles)
-    .filter((path) => !path.endsWith(".test.tsx"));
+test("decisions are explained in one sentence, without narration", () => {
+  const productionFiles = [
+    ...[join(src, "app"), join(src, "ui")].flatMap(productionTsxFiles),
+    ...messageFiles,
+  ];
   const sourceOwnedCopy = productionFiles
     .map((path) => readFileSync(path, "utf8"))
     .join("\n")
@@ -65,11 +73,8 @@ test("V5 decision copy is exact and narration-free", () => {
     .replace(/^\s*\/\/.*$/gm, " ")
     .replace(/\s+/g, " ");
 
-  expect(productionFiles).not.toContain(expect.stringContaining(".test.tsx"));
   expect(sourceOwnedCopy).toContain("Copy now. You won’t see it again.");
-  expect(sourceOwnedCopy).toContain(
-    "Another user was created. Directory reloaded — start again.",
-  );
+  // The page says what to do about it instead.
   expect(sourceOwnedCopy).not.toContain(
     "request_id is already bound to another user creation",
   );
@@ -127,7 +132,8 @@ test("status-free list errors carry no dead HTTP status state", () => {
   for (const name of [
     "ApiKeys.tsx",
     "UsersDirectory.tsx",
-    "FilesBrowser.tsx",
+    "Storage.tsx",
+    "library/Library.tsx",
   ]) {
     const source = readFileSync(join(src, "ui", name), "utf8");
     expect(source).not.toMatch(/kind: "error"; status:/u);
